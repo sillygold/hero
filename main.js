@@ -31,6 +31,12 @@
     return Math.round(raw / 5) * 5;
   }
 
+  function calcTradeValue(p) {
+    const ageBonus = p.age <= 20 ? 600 : (p.age <= 23 ? 300 : 0);
+    const raw = Math.max(500, (p.ovr - 50) * 110 + (p.pot - 60) * 55 + ageBonus);
+    return Math.round(raw / 50) * 50;
+  }
+
   const FACILITIES = [
     { key: 'train',   name: '🏋️ 훈련장',     desc: '주간 선수 능력치 성장 확률 및 상승폭 증가', baseCost: 2200 },
     { key: 'analyst', name: '📊 전력 분석실', desc: '경기 경험치 +5%/Lv & 밴픽 상대 정보 제공', baseCost: 2000 },
@@ -51,6 +57,7 @@
     renewal: null,
     swapSourceId: null,
     transferTab: 'fa',
+    trade: { aiTeamId: null, myPlayerId: null, aiPlayerId: null, cash: 0 },
 
     init() {
       if (!this.load()) {
@@ -417,6 +424,10 @@
       const inFa = this.state.faPool.find(p => p.id === id);
       if (inFa) return inFa;
       if (this.auction && this.auction.player && this.auction.player.id === id) return this.auction.player;
+      for (const t of this.state.aiTeams) {
+        const found = t.roster.find(p => p.id === id);
+        if (found) return found;
+      }
       return null;
     },
 
@@ -654,24 +665,62 @@
       }
 
       const faHtml = `
-        <div class="space-y-2">
+        <div class="space-y-2.5">
           ${st.faPool.map(p => {
             const pg = potGrade(p.pot);
+            const gap = Math.max(0, p.pot - p.ovr);
             const fee = Math.round((p.ovr * 28 + p.pot * 15) / 50) * 50;
             return `
-              <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div class="flex items-center gap-1.5">
-                    <span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-extrabold">${p.pos}</span>
-                    <span class="font-extrabold text-sm text-white">${p.name}</span>
-                    <span class="text-xs text-slate-400">${p.age}세</span>
-                    <span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold">포텐 ${pg.g}</span>
+              <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-extrabold whitespace-nowrap">${p.pos}</span>
+                    <span class="font-extrabold text-sm text-white truncate">${p.name}</span>
+                    <span class="text-[11px] text-slate-400 whitespace-nowrap">${p.age}세</span>
+                    <span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold whitespace-nowrap">포텐 ${pg.g}</span>
                   </div>
-                  <div class="text-xs text-slate-300 mt-1">OVR <b class="text-amber-300">${p.ovr}</b> (최대 ${p.pot}) · 주급 ${formatKRW(p.salary)} · 이적료 <b class="text-emerald-400">${formatKRW(fee)}</b></div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📋 상세</button>
+                    <button onclick="window.App.signFA('${p.id}', ${fee})" class="btn px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold whitespace-nowrap">영입 (${formatKRW(fee)})</button>
+                  </div>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap">📋 상세</button>
-                  <button onclick="window.App.signFA('${p.id}', ${fee})" class="btn px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold whitespace-nowrap">영입</button>
+
+                <!-- OVR 현재 -> 최대 잠재력 이중 막대 -->
+                <div class="mt-2">
+                  <div class="flex items-center justify-between text-[11px] mb-1">
+                    <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ 최대 ${p.pot} (+${gap})</span></span>
+                    <span class="text-slate-300">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
+                  </div>
+                  <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative">
+                    <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>
+                    <div class="absolute inset-y-0 left-0 bg-gradient-to-r from-sky-500 to-emerald-400 rounded-full" style="width:${p.ovr}%"></div>
+                  </div>
+                </div>
+
+                <!-- 3대 세부 스탯 -->
+                <div class="grid grid-cols-3 gap-1.5 mt-2 text-center">
+                  <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                    <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
+                    <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${p.maxMech}</span></div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                    <div class="text-[10px] text-slate-400">🧠 판단력</div>
+                    <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${p.maxMacro}</span></div>
+                  </div>
+                  <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                    <div class="text-[10px] text-slate-400">🤝 팀워크</div>
+                    <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${p.maxTeam}</span></div>
+                  </div>
+                </div>
+
+                <!-- 특성 · 모스트 · 이적료 -->
+                <div class="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-300">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
+                    <span class="text-slate-500">|</span>
+                    <span class="text-slate-400">모스트: ${(p.most || []).map(id => `<b class="text-slate-200">${D.HERO_MAP[id] ? D.HERO_MAP[id].name : ''}</b>`).join(', ')}</span>
+                  </div>
+                  <span class="text-slate-400 whitespace-nowrap">이적료 <b class="text-emerald-400">${formatKRW(fee)}</b></span>
                 </div>
               </div>
             `;
@@ -679,7 +728,8 @@
         </div>
       `;
 
-      const aucHtml = this.renderAuctionBody();
+      const tradeHtml = tab === 'trade' ? this.renderTradeBody() : '';
+      const aucHtml = tab === 'auction' ? this.renderAuctionBody() : '';
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
@@ -689,12 +739,184 @@
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
-        <div class="px-4 pt-3 flex gap-2">
-          <button onclick="window.App.openTransfer('fa')" class="btn flex-1 py-2 rounded-lg text-xs font-extrabold ${tab === 'fa' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">📋 FA 시장</button>
-          <button onclick="window.App.openTransfer('auction')" class="btn flex-1 py-2 rounded-lg text-xs font-extrabold ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 S급 동시 경매</button>
+        <div class="px-4 pt-3 grid grid-cols-3 gap-1.5">
+          <button onclick="window.App.openTransfer('fa')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'fa' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">📋 FA 시장</button>
+          <button onclick="window.App.openTransfer('trade')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'trade' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}">🤝 트레이드</button>
+          <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 S급 경매</button>
         </div>
-        <div class="p-4 overflow-y-auto">${tab === 'fa' ? faHtml : aucHtml}</div>
+        <div class="p-4 overflow-y-auto">${tab === 'fa' ? faHtml : (tab === 'trade' ? tradeHtml : aucHtml)}</div>
       `);
+    },
+
+    renderTradeBody() {
+      const st = this.state;
+      const tr = this.trade;
+      if (!tr.aiTeamId || !st.aiTeams.some(t => t.id === tr.aiTeamId)) {
+        tr.aiTeamId = st.aiTeams[0].id;
+        tr.aiPlayerId = null;
+      }
+      const aiTeam = st.aiTeams.find(t => t.id === tr.aiTeamId);
+      if (tr.myPlayerId && !st.roster.some(p => p.id === tr.myPlayerId)) tr.myPlayerId = null;
+      if (tr.aiPlayerId && !aiTeam.roster.some(p => p.id === tr.aiPlayerId)) tr.aiPlayerId = null;
+
+      const myP = st.roster.find(p => p.id === tr.myPlayerId);
+      const aiP = aiTeam.roster.find(p => p.id === tr.aiPlayerId);
+
+      let evalHtml = '<div class="text-xs text-slate-400 text-center py-2">우리 팀 선수 1명과 상대 구단 선수 1명을 선택하세요.</div>';
+      let canPropose = false;
+      if (myP && aiP) {
+        canPropose = true;
+        const myVal = calcTradeValue(myP) + tr.cash;
+        const aiVal = calcTradeValue(aiP);
+        const ratio = myVal / Math.max(1, aiVal);
+        const judge = ratio >= 1.05
+          ? '<span class="text-emerald-400 font-extrabold">✅ AI 수락 유력</span>'
+          : (ratio >= 0.92
+            ? '<span class="text-amber-300 font-extrabold">⚖️ 협상 가능 (성공률 높음)</span>'
+            : '<span class="text-rose-400 font-extrabold">❌ 거절 예상 (현금 추가 필요)</span>');
+        evalHtml = `
+          <div class="space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span>우리 제안: <b class="text-sky-300">${myP.name}</b> ${tr.cash !== 0 ? `(${tr.cash > 0 ? '+' : ''}${formatKRW(tr.cash)})` : ''}</span>
+              <b class="text-sky-300">${formatKRW(myVal)}</b>
+            </div>
+            <div class="flex items-center justify-between">
+              <span>상대 선수: <b class="text-rose-300">${aiP.name}</b></span>
+              <b class="text-rose-300">${formatKRW(aiVal)}</b>
+            </div>
+            <div class="pt-1.5 border-t border-slate-800 flex items-center justify-between">
+              <span>AI 구단 평가</span>
+              ${judge}
+            </div>
+          </div>
+        `;
+      }
+
+      const miniCard = (p, selected, onClick) => {
+        const pg = potGrade(p.pot);
+        return `
+          <div onclick="${onClick}" class="btn p-2.5 rounded-xl border transition ${selected ? 'bg-indigo-950/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-900/80 border-slate-800 hover:border-slate-600'}">
+            <div class="flex items-center justify-between gap-1.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-extrabold">${p.pos}</span>
+                <span class="font-extrabold text-xs text-white truncate">${p.name}</span>
+                <span class="text-[10px] text-slate-400">${p.age}세</span>
+                <span class="text-[10px] px-1 py-0.5 rounded border ${pg.cls} font-bold">${pg.g}</span>
+              </div>
+              <button onclick="event.stopPropagation(); window.App.openPlayerDetail('${p.id}')" class="btn px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 shrink-0">📋</button>
+            </div>
+            <div class="mt-1.5 flex items-center justify-between text-[11px]">
+              <span class="font-bold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ ${p.pot}</span></span>
+              <span class="text-slate-400">가치 <b class="text-emerald-300">${formatKRW(calcTradeValue(p))}</b></span>
+            </div>
+            <div class="grid grid-cols-3 gap-1 mt-1 text-center text-[10px] text-slate-300">
+              <div class="bg-slate-950/70 rounded py-0.5">⚔️ ${p.mech}/${p.maxMech}</div>
+              <div class="bg-slate-950/70 rounded py-0.5">🧠 ${p.macro}/${p.maxMacro}</div>
+              <div class="bg-slate-950/70 rounded py-0.5">🤝 ${p.team}/${p.maxTeam}</div>
+            </div>
+          </div>
+        `;
+      };
+
+      return `
+        <div class="space-y-3">
+          <!-- 상대 구단 선택 -->
+          <div class="flex flex-wrap gap-1.5">
+            ${st.aiTeams.map(t => `
+              <button onclick="window.App.selectTradeTeam('${t.id}')"
+                class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold border whitespace-nowrap ${t.id === aiTeam.id ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-900 border-slate-800 text-slate-300'}">
+                ${t.badge} ${t.name}
+              </button>
+            `).join('')}
+          </div>
+
+          <!-- 트레이드 제안 요약 & 현금 조절 -->
+          <div class="p-3 rounded-xl bg-slate-900/90 border border-indigo-500/40 space-y-2.5">
+            ${evalHtml}
+            <div class="pt-2 border-t border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-slate-400">현금 조절 (+지급 / -요구)</span>
+                <b class="${tr.cash > 0 ? 'text-rose-300' : (tr.cash < 0 ? 'text-emerald-300' : 'text-slate-300')}">${tr.cash === 0 ? '0원 (1:1 맞교환)' : (tr.cash > 0 ? '우리 팀 +' + formatKRW(tr.cash) + ' 지급' : '상대 팀 ' + formatKRW(-tr.cash) + ' 요구')}</b>
+              </div>
+              <div class="grid grid-cols-5 gap-1">
+                ${[-1000, -500, 0, 500, 1000].map(v => `
+                  <button onclick="window.App.adjustTradeCash(${v})" class="btn py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-200 whitespace-nowrap">${v === 0 ? '초기화' : (v > 0 ? '+' + v + '만' : v + '만')}</button>
+                `).join('')}
+              </div>
+            </div>
+            <button ${!canPropose ? 'disabled' : ''} onclick="window.App.proposeTrade()" class="btn w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 text-white text-xs font-extrabold">
+              🤝 트레이드 제안하기
+            </button>
+          </div>
+
+          <!-- 양 팀 선수 선택 -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <div class="text-xs font-extrabold text-sky-300">📤 보낼 선수 (BLUE STORM)</div>
+              ${st.roster.map(p => miniCard(p, tr.myPlayerId === p.id, `window.App.selectTradePlayer('my', '${p.id}')`)).join('')}
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-xs font-extrabold text-rose-300">📥 데려올 선수 (${aiTeam.badge} ${aiTeam.name} · 자금 ${formatKRW(aiTeam.budget)})</div>
+              ${aiTeam.roster.map(p => miniCard(p, tr.aiPlayerId === p.id, `window.App.selectTradePlayer('ai', '${p.id}')`)).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    },
+
+    selectTradeTeam(teamId) {
+      this.trade.aiTeamId = teamId;
+      this.trade.aiPlayerId = null;
+      this.trade.cash = 0;
+      this.openTransfer('trade');
+    },
+
+    selectTradePlayer(side, playerId) {
+      if (side === 'my') this.trade.myPlayerId = (this.trade.myPlayerId === playerId ? null : playerId);
+      else this.trade.aiPlayerId = (this.trade.aiPlayerId === playerId ? null : playerId);
+      this.openTransfer('trade');
+    },
+
+    adjustTradeCash(delta) {
+      if (delta === 0) this.trade.cash = 0;
+      else this.trade.cash = clamp(this.trade.cash + delta, -5000, 5000);
+      this.openTransfer('trade');
+    },
+
+    proposeTrade() {
+      const st = this.state;
+      const tr = this.trade;
+      const aiTeam = st.aiTeams.find(t => t.id === tr.aiTeamId);
+      const myIdx = st.roster.findIndex(p => p.id === tr.myPlayerId);
+      const aiIdx = aiTeam ? aiTeam.roster.findIndex(p => p.id === tr.aiPlayerId) : -1;
+      if (myIdx < 0 || aiIdx < 0) return;
+
+      if (tr.cash > 0 && st.money < tr.cash) { this.toast('지급할 현금이 부족합니다.'); return; }
+      if (tr.cash < 0 && aiTeam.budget < -tr.cash) { this.toast('상대 구단의 보유 자금이 부족합니다.'); return; }
+
+      const myP = st.roster[myIdx];
+      const aiP = aiTeam.roster[aiIdx];
+      const myVal = calcTradeValue(myP) + tr.cash;
+      const aiVal = calcTradeValue(aiP);
+      const ratio = myVal / Math.max(1, aiVal);
+
+      const accepted = ratio >= 1.04 || (ratio >= 0.92 && Math.random() < 0.72) || (ratio >= 0.85 && Math.random() < 0.25);
+      if (!accepted) {
+        this.toast(`❌ ${aiTeam.name}이(가) 트레이드를 거절했습니다. 현금을 더 얹어보세요.`);
+        return;
+      }
+
+      st.roster[myIdx] = aiP;
+      aiTeam.roster[aiIdx] = myP;
+      st.money -= tr.cash;
+      aiTeam.budget += tr.cash;
+      tr.myPlayerId = null;
+      tr.aiPlayerId = null;
+      tr.cash = 0;
+      this.save();
+      this.renderAll();
+      this.openTransfer('trade');
+      this.toast(`🤝 트레이드 성사! ${aiP.name} 합류 ↔ ${myP.name} 이적`);
     },
 
     signFA(id, fee) {
@@ -772,16 +994,48 @@
 
       return `
         <div class="space-y-3">
-          <div class="p-3 rounded-xl bg-gradient-to-r from-rose-950/60 to-amber-950/40 border border-amber-400/40">
+          <div class="p-3 rounded-xl bg-gradient-to-r from-rose-950/60 to-amber-950/40 border border-amber-400/40 space-y-2">
             <div class="flex items-center justify-between gap-2">
               <div>
                 <div class="text-[11px] font-bold text-amber-300">🔥 S급 FA 동시 비밀 입찰 · ${a.finished ? '경매 종료' : roundNames[a.round]}</div>
-                <div class="text-base font-extrabold text-white mt-0.5">[${p.pos}] ${p.name} <span class="text-amber-300">OVR ${p.ovr}</span> <span class="text-xs text-slate-300">(최대 ${p.pot} · ${p.age}세)</span></div>
-                <div class="text-xs text-slate-300 mt-0.5">주급 ${formatKRW(p.salary)} · 특성 ${p.trait}</div>
+                <div class="text-base font-extrabold text-white mt-0.5">[${p.pos}] ${p.name} <span class="text-xs text-slate-300 font-normal">${p.age}세</span> <span class="text-[10px] px-1.5 py-0.5 rounded border ${potGrade(p.pot).cls} font-bold ml-1">포텐 ${potGrade(p.pot).g}</span></div>
               </div>
-              <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-bold whitespace-nowrap">📋 상세</button>
+              <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-bold whitespace-nowrap shrink-0">📋 상세</button>
             </div>
-            <div class="mt-2.5 pt-2 border-t border-amber-400/20 flex items-center justify-between text-xs">
+
+            <div>
+              <div class="flex items-center justify-between text-[11px] mb-1">
+                <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-300 font-normal">→ 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})</span></span>
+                <span class="text-slate-200">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
+              </div>
+              <div class="w-full h-2 bg-slate-900/80 rounded-full overflow-hidden relative">
+                <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>
+                <div class="absolute inset-y-0 left-0 bg-gradient-to-r from-amber-400 to-rose-400 rounded-full" style="width:${p.ovr}%"></div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5 text-center">
+              <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
+                <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${p.maxMech}</span></div>
+              </div>
+              <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                <div class="text-[10px] text-slate-400">🧠 판단력</div>
+                <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${p.maxMacro}</span></div>
+              </div>
+              <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
+                <div class="text-[10px] text-slate-400">🤝 팀워크</div>
+                <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${p.maxTeam}</span></div>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-200">
+              <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
+              <span class="text-slate-500">|</span>
+              <span class="text-slate-300">모스트: ${(p.most || []).map(id => `<b class="text-white">${D.HERO_MAP[id] ? D.HERO_MAP[id].name : ''}</b>`).join(', ')}</span>
+            </div>
+
+            <div class="pt-2 border-t border-amber-400/20 flex items-center justify-between text-xs">
               <span>현재 기준가: <b class="text-emerald-400 text-sm">${formatKRW(a.highBid)}</b></span>
               <span>선두: <b class="${isMyLead ? 'text-sky-300' : 'text-amber-300'}">${a.leaderName}</b></span>
             </div>
