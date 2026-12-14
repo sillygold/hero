@@ -27,7 +27,7 @@
   }
 
   function calcMarketSalary(ovr, pot) {
-    const raw = Math.max(120, Math.round((ovr - 45) * 14 + Math.max(0, pot - 80) * 6));
+    const raw = Math.max(100, Math.round((ovr - 48) * 11 + Math.max(0, pot - 82) * 5));
     return Math.round(raw / 5) * 5;
   }
 
@@ -35,6 +35,10 @@
     const ageBonus = p.age <= 20 ? 600 : (p.age <= 23 ? 300 : 0);
     const raw = Math.max(500, (p.ovr - 50) * 110 + (p.pot - 60) * 55 + ageBonus);
     return Math.round(raw / 50) * 50;
+  }
+
+  function calcFaFee(p) {
+    return Math.max(1000, Math.round((calcTradeValue(p) * 1.05) / 50) * 50);
   }
 
   function getAiTeamNeeds(aiTeam) {
@@ -49,16 +53,17 @@
   }
 
   const FACILITIES = [
-    { key: 'train',   name: '🏋️ 훈련장',     desc: '주간 선수 능력치 성장 확률 및 상승폭 증가', baseCost: 2200 },
-    { key: 'analyst', name: '📊 전력 분석실', desc: '경기 경험치 +5%/Lv & 밴픽 상대 정보 제공', baseCost: 2000 },
-    { key: 'scout',   name: '🔍 스카우트 센터', desc: 'FA/경매 선수 잠재력 등급 정확도 및 유망주 발견', baseCost: 1800 },
-    { key: 'lounge',  name: '🛋️ 선수 휴게실',  desc: '매주 선수 컨디션 회복량 +4/Lv', baseCost: 1600 }
+    { key: 'train',     name: '🏋️ 훈련장',       desc: '주간 선수 능력치 성장 확률 및 상승폭 증가', baseCost: 2200 },
+    { key: 'analyst',   name: '📊 전력 분석실',   desc: '경기 경험치 +5%/Lv & 밴픽 상대 정보 제공', baseCost: 2000 },
+    { key: 'scout',     name: '🔍 스카우트 센터', desc: 'FA/경매 선수 잠재력 등급 정확도 및 스카우트 할인', baseCost: 1800 },
+    { key: 'lounge',    name: '🛋️ 선수 휴게실',   desc: '매주 선수 컨디션 회복량 +4/Lv', baseCost: 1600 },
+    { key: 'marketing', name: '📣 마케팅/팬샵',   desc: '주간 굿즈 고정 수익 +250만원/Lv & 입장권·방송 수익 +15%/Lv', baseCost: 1900 }
   ];
 
   const SPONSORS = [
-    { id: 'sp_safe', name: '안정형 · 테크기어 코리아', desc: '매주 고정 1,100만원 · 승리 보너스 300만원', weekly: 1100, winBonus: 300 },
-    { id: 'sp_bal',  name: '밸런스 · 네온 에너지 드링크', desc: '매주 고정 800만원 · 승리 보너스 750만원', weekly: 800, winBonus: 750 },
-    { id: 'sp_high', name: '성과형 · 하이퍼 게이밍', desc: '매주 고정 450만원 · 승리 보너스 1,400만원', weekly: 450, winBonus: 1400 }
+    { id: 'sp_safe', name: '안정형 · 테크기어 코리아', desc: '매주 고정 1,000만원 · 승리 보너스 600만원', weekly: 1000, winBonus: 600 },
+    { id: 'sp_bal',  name: '밸런스 · 네온 에너지 드링크', desc: '매주 고정 750만원 · 승리 보너스 1,200만원', weekly: 750, winBonus: 1200 },
+    { id: 'sp_high', name: '성과형 · 하이퍼 게이밍', desc: '매주 고정 450만원 · 승리 보너스 2,100만원', weekly: 450, winBonus: 2100 }
   ];
 
   const App = {
@@ -89,6 +94,11 @@
         if (!raw) return false;
         const parsed = JSON.parse(raw);
         if (!parsed || !parsed.roster || !parsed.aiTeams) return false;
+        if (!parsed.facilities) parsed.facilities = { train: 1, analyst: 1, scout: 1, lounge: 1, marketing: 1 };
+        if (!parsed.facilities.marketing) parsed.facilities.marketing = 1;
+        if (typeof parsed.fanBase !== 'number') parsed.fanBase = 100;
+        if (typeof parsed.winStreak !== 'number') parsed.winStreak = 0;
+        if (typeof parsed.activityDoneWeek !== 'number') parsed.activityDoneWeek = 0;
         this.state = parsed;
         return true;
       } catch (e) {
@@ -162,8 +172,11 @@
         aiTeams,
         faPool,
         usedNames: D.PRO_NAMES.filter(n => !namePool.includes(n)),
-        facilities: { train: 1, analyst: 1, scout: 1, lounge: 1 },
+        facilities: { train: 1, analyst: 1, scout: 1, lounge: 1, marketing: 1 },
         sponsorId: 'sp_safe',
+        fanBase: 100,
+        winStreak: 0,
+        activityDoneWeek: 0,
         schedule: this.buildSchedule(aiTeams),
         auctionDoneWeek: 0
       };
@@ -274,6 +287,137 @@
       document.getElementById('hdr-money').textContent = formatKRW(st.money);
     },
 
+    // ==================== 구단 수익 계산 · 주간 활동 · 선수 매각 ====================
+    calcWeeklyIncomeBreakdown(isWin = false, hasMvp = false) {
+      const st = this.state;
+      const sp = SPONSORS.find(x => x.id === st.sponsorId) || SPONSORS[0];
+      const mktLv = st.facilities.marketing || 1;
+      const fanBase = st.fanBase || 100;
+      const ticketBroadcast = Math.round(((250 + fanBase * 2.5) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+      const merch = mktLv * 250;
+      const winBonus = isWin ? sp.winBonus : 0;
+      const starBonus = isWin ? st.roster.slice(0, 5).filter(p => p.trait === '인기 스타').length * 150 : 0;
+      const nextStreak = isWin ? (st.winStreak || 0) + 1 : 0;
+      const streakBonus = (isWin && nextStreak >= 2) ? nextStreak * 150 : 0;
+      const mvpBonus = (isWin && hasMvp) ? 150 : 0;
+      const totalSalary = st.roster.reduce((a, p) => a + p.salary, 0);
+      const totalIncome = sp.weekly + ticketBroadcast + merch + winBonus + starBonus + streakBonus + mvpBonus;
+      return {
+        sponsorFixed: sp.weekly,
+        winBonus,
+        ticketBroadcast,
+        merch,
+        starBonus,
+        streakBonus,
+        mvpBonus,
+        totalIncome,
+        totalSalary,
+        net: totalIncome - totalSalary
+      };
+    },
+
+    getWeekKey() {
+      return this.state.season * 100 + this.state.week;
+    },
+
+    getTotalWeek() {
+      return (this.state.season - 1) * 10 + this.state.week;
+    },
+
+    getSellLockRemaining(p) {
+      if (!p || !p.sellLockUntil) return 0;
+      return Math.max(0, p.sellLockUntil - this.getTotalWeek());
+    },
+
+    doWeeklyActivity(type) {
+      const st = this.state;
+      const wkKey = this.getWeekKey();
+      if (st.activityDoneWeek === wkKey) {
+        this.toast('이번 주 구단 활동은 이미 완료했습니다.');
+        return;
+      }
+      const mktLv = st.facilities.marketing || 1;
+      if (type === 'stream') {
+        const gain = Math.round(((350 + (st.fanBase || 100) * 2.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+        st.money += gain;
+        st.fanBase = clamp((st.fanBase || 100) + 8, 50, 500);
+        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - 5, 40, 100); });
+        this.toast(`📺 팬미팅/방송 대성공! +${formatKRW(gain)} · 팬덤 +8 (주전 컨디션 -5)`);
+      } else if (type === 'promo') {
+        const gain = 400 + (mktLv - 1) * 90;
+        st.money += gain;
+        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - 3, 40, 100); });
+        this.toast(`🤝 스폰서 원데이 행사 완료! +${formatKRW(gain)} (주전 컨디션 -3)`);
+      } else if (type === 'rest') {
+        st.roster.forEach(p => { p.cond = clamp(p.cond + 8, 40, 100); });
+        this.toast('🛌 선수단 집중 휴식 완료! 전원 컨디션 +8 회복');
+      }
+      st.activityDoneWeek = wkKey;
+      this.save();
+      this.renderAll();
+    },
+
+    getSellOffer(p) {
+      const baseVal = calcTradeValue(p);
+      // 해당 포지션이 필요한 AI 구단 중 자금 여유가 있는 구단 우선 매칭
+      const needTeam = this.state.aiTeams
+        .filter(t => getAiTeamNeeds(t).weakPos === p.pos && t.budget >= baseVal * 0.6)
+        .sort((a, b) => b.budget - a.budget)[0];
+
+      if (needTeam) {
+        const price = Math.max(500, Math.round((baseVal * 0.94) / 50) * 50);
+        return { buyer: needTeam, price, isNeedBonus: true };
+      }
+      const richTeam = [...this.state.aiTeams].sort((a, b) => b.budget - a.budget)[0];
+      const price = Math.max(400, Math.round((baseVal * 0.78) / 50) * 50);
+      return { buyer: richTeam, price, isNeedBonus: false };
+    },
+
+    sellPlayer(playerId, fromTransfer = false) {
+      const st = this.state;
+      if (st.roster.length <= 5) {
+        this.toast('⚠️ 최소 5명의 주전 선수는 유지해야 판매할 수 있습니다.');
+        return;
+      }
+      const idx = st.roster.findIndex(p => p.id === playerId);
+      if (idx < 0) return;
+      const p = st.roster[idx];
+      const lockRem = this.getSellLockRemaining(p);
+      if (lockRem > 0) {
+        this.toast(`🔒 이적 보호 기간 중입니다! (${lockRem}주 후 판매 가능)`);
+        return;
+      }
+      const offer = this.getSellOffer(p);
+      const msg = `[${p.pos}] ${p.name} (OVR ${p.ovr}) 선수를 ${offer.buyer.name}에 ${formatKRW(offer.price)}에 판매할까요?` +
+        (offer.isNeedBonus ? '\n(🎯 상대 구단 필요 포지션 프리미엄 +16% 적용!)' : '');
+      if (!confirm(msg)) return;
+
+      st.roster.splice(idx, 1);
+      st.money += offer.price;
+
+      // 매수 구단 로스터에 합류 (가장 약한 같은 포지션 또는 최저 OVR 선수는 FA로 방출)
+      if (offer.buyer) {
+        offer.buyer.budget = Math.max(2000, offer.buyer.budget - offer.price);
+        let dropIdx = offer.buyer.roster.findIndex(x => x.pos === p.pos);
+        if (dropIdx < 0) {
+          let minOvr = 999;
+          offer.buyer.roster.forEach((x, i) => { if (x.ovr < minOvr) { minOvr = x.ovr; dropIdx = i; } });
+        }
+        if (dropIdx >= 0) {
+          const dropped = offer.buyer.roster[dropIdx];
+          dropped.scouted = false;
+          if (st.faPool.length < 12) st.faPool.push(dropped);
+          offer.buyer.roster[dropIdx] = p;
+        }
+      }
+
+      if (this.swapSourceId === playerId) this.swapSourceId = null;
+      this.save();
+      this.renderAll();
+      if (fromTransfer) this.openTransfer('sell');
+      this.toast(`💰 ${p.name} 매각 완료! +${formatKRW(offer.price)} 입금`);
+    },
+
     // ==================== 로비 화면 (풀 스탯 로스터 카드) ====================
     renderLobby() {
       const st = this.state;
@@ -281,6 +425,12 @@
       const sp = SPONSORS.find(x => x.id === st.sponsorId) || SPONSORS[0];
       const totalSalary = st.roster.reduce((a, p) => a + p.salary, 0);
       const map = D.MAPS[(st.week + st.season) % D.MAPS.length];
+      const baseInc = this.calcWeeklyIncomeBreakdown(false, false);
+      const winInc = this.calcWeeklyIncomeBreakdown(true, false);
+      const actDone = st.activityDoneWeek === this.getWeekKey();
+      const mktLv = st.facilities.marketing || 1;
+      const streamGain = Math.round(((350 + (st.fanBase || 100) * 2.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+      const promoGain = 400 + (mktLv - 1) * 90;
 
       const renderPlayerCard = (p, isStarter) => {
         const pg = potGrade(p.pot);
@@ -295,9 +445,12 @@
                 <span class="text-[11px] text-slate-400 whitespace-nowrap">${p.age}세</span>
                 <span class="text-[10px] px-1.5 py-0.5 rounded border font-bold ${pg.cls} whitespace-nowrap">포텐 ${pg.g}</span>
               </div>
-              <div class="flex items-center gap-1.5 shrink-0">
+              <div class="flex items-center gap-1 shrink-0">
                 <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📋 상세</button>
                 <button onclick="window.App.clickSwap('${p.id}')" class="btn px-2 py-1 rounded-lg ${isSwapSrc ? 'bg-sky-600 text-white' : 'bg-slate-800 text-sky-300 border border-slate-700'} text-[11px] font-bold whitespace-nowrap">${isSwapSrc ? '선택됨' : '🔁 교체'}</button>
+                ${st.roster.length > 5 ? (this.getSellLockRemaining(p) > 0
+                  ? `<button disabled title="영입 후 3주 보호 기간" class="btn px-2 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700 text-[10px] font-bold whitespace-nowrap">🔒 ${this.getSellLockRemaining(p)}주</button>`
+                  : `<button onclick="window.App.sellPlayer('${p.id}', false)" class="btn px-2 py-1 rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white text-[11px] font-bold whitespace-nowrap">💰 판매</button>`) : ''}
               </div>
             </div>
 
@@ -355,7 +508,12 @@
                 BLUE STORM <span class="text-slate-400 font-normal">vs</span> ${cur.opponent.badge} ${cur.opponent.name}
                 <span class="text-xs font-bold text-amber-300 ml-1">(OVR ${cur.opponent.avgOvr})</span>
               </div>
-              <div class="text-xs text-slate-400 mt-0.5">전장: <b class="text-slate-200">${map.icon} ${map.name}</b> · 주간 주급 지출 ${formatKRW(totalSalary)} · 스폰서 ${formatKRW(sp.weekly)}/주</div>
+              <div class="text-xs text-slate-400 mt-0.5">전장: <b class="text-slate-200">${map.icon} ${map.name}</b> · 팬덤 <b class="text-pink-300">♥ ${st.fanBase || 100}</b>${(st.winStreak || 0) >= 2 ? ` · <b class="text-amber-300">🔥 ${st.winStreak}연승</b>` : ''}</div>
+              <div class="text-[11px] text-slate-300 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+                <span>기본수입 <b class="text-emerald-400">+${formatKRW(baseInc.totalIncome)}</b> (승리 시 <b class="text-emerald-300">+${formatKRW(winInc.totalIncome)}</b>)</span>
+                <span>· 주급 <b class="text-rose-400">-${formatKRW(totalSalary)}</b></span>
+                <span>· 예상순익 <b class="${baseInc.net >= 0 ? 'text-sky-300' : 'text-amber-300'}">${baseInc.net >= 0 ? '+' : ''}${formatKRW(baseInc.net)}</b></span>
+              </div>
             </div>
           </div>
           <div class="grid grid-cols-3 gap-2">
@@ -364,6 +522,31 @@
             </button>
             <button onclick="window.App.quickSkipFromLobby()" class="btn py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap">
               ⚡ 1경기 스킵
+            </button>
+          </div>
+        </section>
+
+        <!-- 주간 구단 활동 (부수입 / 컨디션 관리, 주 1회) -->
+        <section class="card p-3 border-emerald-500/30">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span class="text-xs font-extrabold text-emerald-300">📣 이번 주 구단 활동 (주 1회 선택)</span>
+            <span class="text-[11px] ${actDone ? 'text-slate-500' : 'text-amber-300 font-bold'}">${actDone ? '✅ 이번 주 활동 완료' : '경기 전 급전 마련 가능'}</span>
+          </div>
+          <div class="grid grid-cols-3 gap-1.5">
+            <button ${actDone ? 'disabled' : ''} onclick="window.App.doWeeklyActivity('stream')" class="btn p-2 rounded-xl bg-slate-900 hover:border-emerald-400 border border-slate-800 text-left">
+              <div class="text-[11px] font-extrabold text-emerald-300">📺 팬미팅/방송</div>
+              <div class="text-[10px] text-slate-300 mt-0.5">+${formatKRW(streamGain)} · 팬덤+8</div>
+              <div class="text-[10px] text-rose-400">주전 컨디션 -5</div>
+            </button>
+            <button ${actDone ? 'disabled' : ''} onclick="window.App.doWeeklyActivity('promo')" class="btn p-2 rounded-xl bg-slate-900 hover:border-sky-400 border border-slate-800 text-left">
+              <div class="text-[11px] font-extrabold text-sky-300">🤝 홍보 행사</div>
+              <div class="text-[10px] text-slate-300 mt-0.5">+${formatKRW(promoGain)} 고정</div>
+              <div class="text-[10px] text-rose-400">주전 컨디션 -3</div>
+            </button>
+            <button ${actDone ? 'disabled' : ''} onclick="window.App.doWeeklyActivity('rest')" class="btn p-2 rounded-xl bg-slate-900 hover:border-amber-400 border border-slate-800 text-left">
+              <div class="text-[11px] font-extrabold text-amber-300">🛌 집중 휴식</div>
+              <div class="text-[10px] text-slate-300 mt-0.5">전원 컨디션 +8</div>
+              <div class="text-[10px] text-slate-400">수익 없음</div>
             </button>
           </div>
         </section>
@@ -698,7 +881,7 @@
           ${st.faPool.map(p => {
             const pg = potGrade(p.pot);
             const gap = Math.max(0, p.pot - p.ovr);
-            const fee = Math.round((p.ovr * 28 + p.pot * 15) / 50) * 50;
+            const fee = calcFaFee(p);
             const sc = p.scouted;
             return `
               <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800">
@@ -762,7 +945,9 @@
       `;
 
       const tradeHtml = tab === 'trade' ? this.renderTradeBody() : '';
+      const sellHtml = tab === 'sell' ? this.renderSellBody() : '';
       const aucHtml = tab === 'auction' ? this.renderAuctionBody() : '';
+      const bodyHtml = tab === 'fa' ? faHtml : (tab === 'trade' ? tradeHtml : (tab === 'sell' ? sellHtml : aucHtml));
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
@@ -772,13 +957,56 @@
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
-        <div class="px-4 pt-3 grid grid-cols-3 gap-1.5">
-          <button onclick="window.App.openTransfer('fa')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'fa' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">📋 FA 시장</button>
-          <button onclick="window.App.openTransfer('trade')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'trade' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}">🤝 트레이드</button>
-          <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 S급 경매</button>
+        <div class="px-4 pt-3 grid grid-cols-4 gap-1.5">
+          <button onclick="window.App.openTransfer('fa')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'fa' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">📋 FA</button>
+          <button onclick="window.App.openTransfer('trade')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'trade' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}">🤝 트레이드</button>
+          <button onclick="window.App.openTransfer('sell')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'sell' ? 'bg-amber-600 text-white' : 'bg-slate-800 text-slate-300'}">💰 판매</button>
+          <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 경매</button>
         </div>
-        <div class="p-4 overflow-y-auto">${tab === 'fa' ? faHtml : (tab === 'trade' ? tradeHtml : aucHtml)}</div>
+        <div class="p-4 overflow-y-auto">${bodyHtml}</div>
       `);
+    },
+
+    renderSellBody() {
+      const st = this.state;
+      const canSell = st.roster.length > 5;
+      return `
+        <div class="space-y-2.5">
+          <div class="p-2.5 rounded-xl bg-amber-950/35 border border-amber-500/40 text-xs text-amber-200">
+            💰 육성한 유망주나 잉여 선수를 타 구단에 매각해 이적료 수익을 얻을 수 있습니다. <b>상대 구단 필요 포지션이면 +16% 프리미엄</b>이 붙으며, 새로 영입한 선수는 <b>3주 보호 기간</b> 후 판매 가능합니다. (주전 5명 최소 유지)
+          </div>
+          ${st.roster.map((p, idx) => {
+            const pg = potGrade(p.pot);
+            const offer = this.getSellOffer(p);
+            const isStarter = idx < 5;
+            const lockRem = this.getSellLockRemaining(p);
+            const btnDisabled = !canSell || lockRem > 0;
+            return `
+              <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold ${isStarter ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40' : 'bg-slate-700 text-slate-300'} whitespace-nowrap">${isStarter ? '주전·' + p.pos : '벤치·' + p.pos}</span>
+                    <span class="font-extrabold text-sm text-white truncate">${p.name}</span>
+                    <span class="text-[11px] text-slate-400">${p.age}세</span>
+                    <span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold whitespace-nowrap">포텐 ${pg.g}</span>
+                  </div>
+                  <button ${btnDisabled ? 'disabled' : ''} onclick="window.App.sellPlayer('${p.id}', true)"
+                    class="btn px-3 py-1.5 rounded-lg ${lockRem > 0 ? 'bg-slate-800 text-slate-400 border border-slate-700' : 'bg-amber-600 hover:bg-amber-500 text-white'} text-xs font-extrabold whitespace-nowrap shrink-0">
+                    ${lockRem > 0 ? `🔒 ${lockRem}주 후 판매` : `💰 ${formatKRW(offer.price)} 판매`}
+                  </button>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-300">
+                  <span>OVR <b class="text-amber-300">${p.ovr}</b> → 최대 ${p.pot} · 주급 <b class="text-rose-300">${formatKRW(p.salary)}</b>/주 절감</span>
+                  <span class="text-[11px]">
+                    매수 희망: <b class="text-sky-300">${offer.buyer.badge} ${offer.buyer.name}</b>
+                    ${offer.isNeedBonus ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">🎯니즈 프리미엄</span>' : ''}
+                  </span>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
     },
 
     calcTradeEval(myP, aiP, aiTeam, cash) {
@@ -972,6 +1200,7 @@
         return;
       }
 
+      aiP.sellLockUntil = this.getTotalWeek() + 3;
       st.roster[myIdx] = aiP;
       aiTeam.roster[aiIdx] = myP;
       st.money -= tr.cash;
@@ -991,6 +1220,7 @@
       if (idx < 0) return;
       const p = this.state.faPool.splice(idx, 1)[0];
       p.contract = 2;
+      p.sellLockUntil = this.getTotalWeek() + 3;
       this.state.money -= fee;
       this.state.roster.push(p);
       this.save();
@@ -1209,6 +1439,7 @@
         a.winnerName = a.leaderName;
         if (a.leaderId === 'player') {
           this.state.money -= a.highBid;
+          a.player.sellLockUntil = this.getTotalWeek() + 3;
           this.state.roster.push(a.player);
           this.save();
           this.renderAll();
@@ -1589,12 +1820,23 @@
         otherLogs.push(`${winTeam.name} 승 vs ${loseTeam.name}`);
       });
 
-      // 주간 수입/지출 정산
-      const totalSalary = st.roster.reduce((a, p) => a + p.salary, 0);
-      const starBonus = res.win ? st.roster.slice(0, 5).filter(p => p.trait === '인기 스타').length * 150 : 0;
-      const winBonus = res.win ? sp.winBonus : 0;
-      const net = sp.weekly + winBonus + starBonus - totalSalary;
+      // MVP 선계산 (보너스 반영용)
+      const mvp = [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0];
+      const hasBlueMvp = mvp && mvp.team === 'blue';
+
+      // 주간 수입/지출 정산 (스폰서 + 중계권/입장권 + 굿즈/팬샵 + 연승/MVP/스타 보너스)
+      const fin = this.calcWeeklyIncomeBreakdown(res.win, hasBlueMvp);
+      const net = fin.net;
       st.money += net;
+
+      // 연승 & 팬덤 갱신
+      if (res.win) {
+        st.winStreak = (st.winStreak || 0) + 1;
+        st.fanBase = clamp((st.fanBase || 100) + 12 + (st.winStreak >= 2 ? 5 : 0), 50, 500);
+      } else {
+        st.winStreak = 0;
+        st.fanBase = clamp((st.fanBase || 100) - 4, 50, 500);
+      }
 
       // 주간 훈련 성장 & 컨디션 변화
       const trainLv = st.facilities.train || 1;
@@ -1619,8 +1861,6 @@
         }
       });
 
-      const mvp = [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0];
-
       st.week++;
       const seasonOver = st.week > 10;
       this.save();
@@ -1637,10 +1877,13 @@
         </div>
         <div class="p-4 overflow-y-auto space-y-3 text-xs">
           <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
-            <div class="font-extrabold text-sky-300">💰 주간 정산</div>
-            <div class="flex justify-between"><span>스폰서 고정 + 승리 보너스</span><b class="text-emerald-400">+${formatKRW(sp.weekly + winBonus + starBonus)}</b></div>
-            <div class="flex justify-between"><span>선수단 주급 지출</span><b class="text-rose-400">-${formatKRW(totalSalary)}</b></div>
-            <div class="flex justify-between pt-1 border-t border-slate-800"><span>순수익</span><b class="${net >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${net >= 0 ? '+' : ''}${formatKRW(net)}</b></div>
+            <div class="font-extrabold text-sky-300">💰 주간 재정 정산 (팬덤 ♥ ${st.fanBase})</div>
+            <div class="flex justify-between"><span>스폰서 고정 + 승리 수당</span><b class="text-emerald-400">+${formatKRW(fin.sponsorFixed + fin.winBonus)}</b></div>
+            <div class="flex justify-between"><span>🎟️ 중계권 &amp; 경기장 입장권</span><b class="text-emerald-400">+${formatKRW(fin.ticketBroadcast)}</b></div>
+            <div class="flex justify-between"><span>🛍️ 굿즈 &amp; 팬샵 (Lv.${st.facilities.marketing || 1})</span><b class="text-emerald-400">+${formatKRW(fin.merch)}</b></div>
+            ${(fin.streakBonus + fin.mvpBonus + fin.starBonus) > 0 ? `<div class="flex justify-between"><span>🔥 연승 · MVP · 스타 보너스</span><b class="text-amber-300">+${formatKRW(fin.streakBonus + fin.mvpBonus + fin.starBonus)}</b></div>` : ''}
+            <div class="flex justify-between"><span>선수단 주급 지출</span><b class="text-rose-400">-${formatKRW(fin.totalSalary)}</b></div>
+            <div class="flex justify-between pt-1 border-t border-slate-800"><span>주간 순수익</span><b class="${net >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${net >= 0 ? '+' : ''}${formatKRW(net)}</b></div>
           </div>
 
           ${growthLogs.length ? `<div class="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300">📈 주간 성장: <b>${growthLogs.join(', ')}</b></div>` : ''}
@@ -1690,8 +1933,15 @@
           const w = ta.roster.reduce((s, p) => s + p.ovr, 0) + rand(-12, 12) >= tb.roster.reduce((s, p) => s + p.ovr, 0);
           if (w) { ta.wins++; tb.losses++; m.winner = ta.id; } else { tb.wins++; ta.losses++; m.winner = tb.id; }
         });
-        const sp = SPONSORS.find(x => x.id === st.sponsorId) || SPONSORS[0];
-        st.money += sp.weekly + (win ? sp.winBonus : 0) - st.roster.reduce((a, p) => a + p.salary, 0);
+        const fin = this.calcWeeklyIncomeBreakdown(win, win);
+        st.money += fin.net;
+        if (win) {
+          st.winStreak = (st.winStreak || 0) + 1;
+          st.fanBase = clamp((st.fanBase || 100) + 10, 50, 500);
+        } else {
+          st.winStreak = 0;
+          st.fanBase = clamp((st.fanBase || 100) - 3, 50, 500);
+        }
         st.week++;
       }
       this.save();
@@ -1703,7 +1953,7 @@
       const st = this.state;
       const standings = this.getStandings();
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
-      const prizes = [15000, 10000, 7000, 4500, 2500, 1000];
+      const prizes = [20000, 13500, 9000, 6000, 3500, 2000];
       const prize = prizes[myRank - 1] || 1000;
       st.money += prize;
 
