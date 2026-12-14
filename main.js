@@ -37,6 +37,17 @@
     return Math.round(raw / 50) * 50;
   }
 
+  function getAiTeamNeeds(aiTeam) {
+    const sorted = [...aiTeam.roster].sort((a, b) => a.ovr - b.ovr);
+    const weakest = sorted[0];
+    const wantsYouth = aiTeam.style === '스몰마켓';
+    return {
+      weakPos: weakest ? weakest.pos : 'TOP',
+      weakOvr: weakest ? weakest.ovr : 65,
+      wantsYouth
+    };
+  }
+
   const FACILITIES = [
     { key: 'train',   name: '🏋️ 훈련장',     desc: '주간 선수 능력치 성장 확률 및 상승폭 증가', baseCost: 2200 },
     { key: 'analyst', name: '📊 전력 분석실', desc: '경기 경험치 +5%/Lv & 밴픽 상대 정보 제공', baseCost: 2000 },
@@ -431,20 +442,29 @@
       return null;
     },
 
+    getScoutCost() {
+      return Math.max(100, 300 - ((this.state.facilities.scout || 1) - 1) * 40);
+    },
+
+    isMyPlayer(id) {
+      return this.state.roster.some(p => p.id === id);
+    },
+
     openPlayerDetail(playerId) {
       const p = this.findPlayerAnywhere(playerId);
       if (!p) return;
+      const canSeePot = this.isMyPlayer(p.id) || p.scouted;
       const pg = potGrade(p.pot);
       const traitObj = D.TRAITS.find(t => t.name === p.trait) || { desc: '특수 능력 보유' };
-      const scoutCost = Math.max(100, 300 - (this.state.facilities.scout - 1) * 40);
+      const scoutCost = this.getScoutCost();
       const statRow = (lbl, cur, max, col) => `
         <div>
           <div class="flex justify-between text-xs mb-1">
             <span class="text-slate-300 font-bold">${lbl}</span>
-            <span class="font-mono"><b class="${col}">${cur}</b> <span class="text-slate-400">/ 최대 ${max} (+${Math.max(0, max - cur)})</span></span>
+            <span class="font-mono"><b class="${col}">${cur}</b> <span class="text-slate-400">/ 최대 ${canSeePot ? `${max} (+${Math.max(0, max - cur)})` : '???'}</span></span>
           </div>
           <div class="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden relative">
-            <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${max}%"></div>
+            ${canSeePot ? `<div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${max}%"></div>` : ''}
             <div class="absolute inset-y-0 left-0 bg-sky-400 rounded-full" style="width:${cur}%"></div>
           </div>
         </div>
@@ -465,9 +485,13 @@
           <div class="flex items-center justify-between bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             <div>
               <div class="text-[11px] text-slate-400">현재 종합 능력치 → 최대 잠재력</div>
-              <div class="text-lg font-extrabold text-amber-300">OVR ${p.ovr} → ${p.pot} <span class="text-xs text-emerald-400">(+${Math.max(0, p.pot - p.ovr)})</span></div>
+              <div class="text-lg font-extrabold text-amber-300">
+                OVR ${p.ovr} → ${canSeePot ? `${p.pot} <span class="text-xs text-emerald-400">(+${Math.max(0, p.pot - p.ovr)})</span>` : '<span class="text-slate-400">??? (스카우트 필요)</span>'}
+              </div>
             </div>
-            <span class="px-2.5 py-1 rounded-lg border text-xs font-extrabold ${pg.cls}">포텐 ${pg.g}</span>
+            ${canSeePot
+              ? `<span class="px-2.5 py-1 rounded-lg border text-xs font-extrabold ${pg.cls}">포텐 ${pg.g}</span>`
+              : `<span class="px-2.5 py-1 rounded-lg border text-xs font-extrabold bg-slate-800 text-slate-400 border-slate-600">포텐 ?급</span>`}
           </div>
 
           <div class="space-y-2.5 bg-slate-900/70 border border-slate-800 rounded-xl p-3">
@@ -488,27 +512,31 @@
           </div>
 
           <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
-            ${p.scouted
+            ${canSeePot
               ? `<div class="text-xs text-emerald-300 font-bold">🔍 스카우터 정밀 리포트</div>
                  <p class="text-xs text-slate-300 mt-1">성장 한계치 OVR ${p.pot} (${pg.g}) 확인 완료. 적정 시장 주급은 약 <b>${formatKRW(calcMarketSalary(p.ovr, p.pot))}</b>이며, ${p.pot - p.ovr >= 10 ? '장기 육성 가치가 매우 높습니다.' : '즉시 전력감으로 적합합니다.'}</p>`
               : `<div class="flex items-center justify-between gap-2">
-                   <div class="text-xs text-slate-300">스카우터 정밀 분석으로 적정 시장가와 육성 평가를 확인하세요.</div>
-                   <button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost})" class="btn px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold whitespace-nowrap shrink-0">🔍 분석 (${formatKRW(scoutCost)})</button>
+                   <div class="text-xs text-slate-300">스카우터 비용을 지불하면 <b>최대 잠재력(포텐 등급)</b>과 세부 성장 한계치가 공개됩니다.</div>
+                   <button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost}, true)" class="btn px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold whitespace-nowrap shrink-0">🔍 스카우트 (${formatKRW(scoutCost)})</button>
                  </div>`}
           </div>
         </div>
       `);
     },
 
-    scoutPlayer(id, cost) {
+    scoutPlayer(id, cost, reopenDetail = false) {
       if (this.state.money < cost) { this.toast('자금이 부족합니다.'); return; }
       const p = this.findPlayerAnywhere(id);
-      if (!p) return;
+      if (!p || p.scouted) return;
       this.state.money -= cost;
       p.scouted = true;
       this.save();
       this.renderHeader();
-      this.openPlayerDetail(id);
+      if (!document.getElementById('modal-root').classList.contains('hidden')) {
+        this.openTransfer(this.transferTab);
+      }
+      if (reopenDetail) this.openPlayerDetail(id);
+      this.toast(`🔍 ${p.name} 스카우트 완료! (포텐 ${potGrade(p.pot).g} · 최대 OVR ${p.pot})`);
     },
 
     // ==================== 6팀 리그 순위표 (모바일 2줄 카드형) ====================
@@ -664,12 +692,14 @@
         this.initAuction();
       }
 
+      const scoutCost = this.getScoutCost();
       const faHtml = `
         <div class="space-y-2.5">
           ${st.faPool.map(p => {
             const pg = potGrade(p.pot);
             const gap = Math.max(0, p.pot - p.ovr);
             const fee = Math.round((p.ovr * 28 + p.pot * 15) / 50) * 50;
+            const sc = p.scouted;
             return `
               <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800">
                 <div class="flex items-center justify-between gap-2">
@@ -677,22 +707,25 @@
                     <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[10px] font-extrabold whitespace-nowrap">${p.pos}</span>
                     <span class="font-extrabold text-sm text-white truncate">${p.name}</span>
                     <span class="text-[11px] text-slate-400 whitespace-nowrap">${p.age}세</span>
-                    <span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold whitespace-nowrap">포텐 ${pg.g}</span>
+                    ${sc
+                      ? `<span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold whitespace-nowrap">포텐 ${pg.g}</span>`
+                      : `<span class="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-600 font-bold whitespace-nowrap">포텐 ?급</span>`}
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📋 상세</button>
-                    <button onclick="window.App.signFA('${p.id}', ${fee})" class="btn px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold whitespace-nowrap">영입 (${formatKRW(fee)})</button>
+                  <div class="flex items-center gap-1 shrink-0">
+                    ${!sc ? `<button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost}, false)" class="btn px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold whitespace-nowrap">🔍 ${formatKRW(scoutCost)}</button>` : ''}
+                    <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📋</button>
+                    <button onclick="window.App.signFA('${p.id}', ${fee})" class="btn px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold whitespace-nowrap">영입</button>
                   </div>
                 </div>
 
                 <!-- OVR 현재 -> 최대 잠재력 이중 막대 -->
                 <div class="mt-2">
                   <div class="flex items-center justify-between text-[11px] mb-1">
-                    <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ 최대 ${p.pot} (+${gap})</span></span>
+                    <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">${sc ? `→ 최대 ${p.pot} (+${gap})` : '→ 최대 ??? (스카우트 필요)'}</span></span>
                     <span class="text-slate-300">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
                   </div>
                   <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative">
-                    <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>
+                    ${sc ? `<div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>` : ''}
                     <div class="absolute inset-y-0 left-0 bg-gradient-to-r from-sky-500 to-emerald-400 rounded-full" style="width:${p.ovr}%"></div>
                   </div>
                 </div>
@@ -701,15 +734,15 @@
                 <div class="grid grid-cols-3 gap-1.5 mt-2 text-center">
                   <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                     <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
-                    <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${p.maxMech}</span></div>
+                    <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${sc ? p.maxMech : '?'}</span></div>
                   </div>
                   <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                     <div class="text-[10px] text-slate-400">🧠 판단력</div>
-                    <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${p.maxMacro}</span></div>
+                    <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${sc ? p.maxMacro : '?'}</span></div>
                   </div>
                   <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                     <div class="text-[10px] text-slate-400">🤝 팀워크</div>
-                    <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${p.maxTeam}</span></div>
+                    <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${sc ? p.maxTeam : '?'}</span></div>
                   </div>
                 </div>
 
@@ -748,14 +781,35 @@
       `);
     },
 
+    calcTradeEval(myP, aiP, aiTeam, cash) {
+      const needs = getAiTeamNeeds(aiTeam);
+      let bonusPct = 0;
+      const bonusTags = [];
+      if (myP.pos === needs.weakPos) {
+        bonusPct += 14;
+        bonusTags.push(`🎯 필요 포지션(${needs.weakPos}) +14%`);
+      }
+      if (needs.wantsYouth && myP.age <= 21) {
+        bonusPct += 8;
+        bonusTags.push('🌱 유망주 선호 +8%');
+      }
+      const baseMyVal = calcTradeValue(myP);
+      const myVal = Math.round(baseMyVal * (1 + bonusPct / 100)) + cash;
+      const aiVal = calcTradeValue(aiP);
+      const ratio = myVal / Math.max(1, aiVal);
+      return { myVal, aiVal, ratio, bonusPct, bonusTags, needs };
+    },
+
     renderTradeBody() {
       const st = this.state;
       const tr = this.trade;
+      const scoutCost = this.getScoutCost();
       if (!tr.aiTeamId || !st.aiTeams.some(t => t.id === tr.aiTeamId)) {
         tr.aiTeamId = st.aiTeams[0].id;
         tr.aiPlayerId = null;
       }
       const aiTeam = st.aiTeams.find(t => t.id === tr.aiTeamId);
+      const needs = getAiTeamNeeds(aiTeam);
       if (tr.myPlayerId && !st.roster.some(p => p.id === tr.myPlayerId)) tr.myPlayerId = null;
       if (tr.aiPlayerId && !aiTeam.roster.some(p => p.id === tr.aiPlayerId)) tr.aiPlayerId = null;
 
@@ -766,23 +820,22 @@
       let canPropose = false;
       if (myP && aiP) {
         canPropose = true;
-        const myVal = calcTradeValue(myP) + tr.cash;
-        const aiVal = calcTradeValue(aiP);
-        const ratio = myVal / Math.max(1, aiVal);
-        const judge = ratio >= 1.05
+        const ev = this.calcTradeEval(myP, aiP, aiTeam, tr.cash);
+        const judge = ev.ratio >= 1.04
           ? '<span class="text-emerald-400 font-extrabold">✅ AI 수락 유력</span>'
-          : (ratio >= 0.92
+          : (ev.ratio >= 0.90
             ? '<span class="text-amber-300 font-extrabold">⚖️ 협상 가능 (성공률 높음)</span>'
-            : '<span class="text-rose-400 font-extrabold">❌ 거절 예상 (현금 추가 필요)</span>');
+            : '<span class="text-rose-400 font-extrabold">❌ 거절 예상 (현금 추가 또는 니즈 포지션 제안)</span>');
         evalHtml = `
-          <div class="space-y-2 text-xs">
+          <div class="space-y-1.5 text-xs">
             <div class="flex items-center justify-between">
-              <span>우리 제안: <b class="text-sky-300">${myP.name}</b> ${tr.cash !== 0 ? `(${tr.cash > 0 ? '+' : ''}${formatKRW(tr.cash)})` : ''}</span>
-              <b class="text-sky-300">${formatKRW(myVal)}</b>
+              <span>우리 제안: <b class="text-sky-300">[${myP.pos}] ${myP.name}</b> ${tr.cash !== 0 ? `(${tr.cash > 0 ? '+' : ''}${formatKRW(tr.cash)})` : ''}</span>
+              <b class="text-sky-300">${formatKRW(ev.myVal)}</b>
             </div>
+            ${ev.bonusTags.length ? `<div class="text-[11px] text-emerald-300 font-bold">${ev.bonusTags.join(' · ')} 적용!</div>` : ''}
             <div class="flex items-center justify-between">
-              <span>상대 선수: <b class="text-rose-300">${aiP.name}</b></span>
-              <b class="text-rose-300">${formatKRW(aiVal)}</b>
+              <span>상대 선수: <b class="text-rose-300">[${aiP.pos}] ${aiP.name}</b></span>
+              <b class="text-rose-300">${formatKRW(ev.aiVal)}</b>
             </div>
             <div class="pt-1.5 border-t border-slate-800 flex items-center justify-between">
               <span>AI 구단 평가</span>
@@ -792,27 +845,35 @@
         `;
       }
 
-      const miniCard = (p, selected, onClick) => {
+      const miniCard = (p, selected, onClick, isOwn) => {
+        const canSee = isOwn || p.scouted;
         const pg = potGrade(p.pot);
+        const isNeedMatch = isOwn && p.pos === needs.weakPos;
         return `
           <div onclick="${onClick}" class="btn p-2.5 rounded-xl border transition ${selected ? 'bg-indigo-950/70 border-indigo-400 ring-1 ring-indigo-400' : 'bg-slate-900/80 border-slate-800 hover:border-slate-600'}">
-            <div class="flex items-center justify-between gap-1.5">
-              <div class="flex items-center gap-1.5 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <div class="flex items-center gap-1 min-w-0">
                 <span class="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[10px] font-extrabold">${p.pos}</span>
                 <span class="font-extrabold text-xs text-white truncate">${p.name}</span>
                 <span class="text-[10px] text-slate-400">${p.age}세</span>
-                <span class="text-[10px] px-1 py-0.5 rounded border ${pg.cls} font-bold">${pg.g}</span>
+                ${canSee
+                  ? `<span class="text-[10px] px-1 py-0.5 rounded border ${pg.cls} font-bold">${pg.g}</span>`
+                  : `<span class="text-[10px] px-1 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-600 font-bold">?급</span>`}
+                ${isNeedMatch ? '<span class="text-[9px] px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold whitespace-nowrap">🎯니즈</span>' : ''}
               </div>
-              <button onclick="event.stopPropagation(); window.App.openPlayerDetail('${p.id}')" class="btn px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 shrink-0">📋</button>
+              <div class="flex items-center gap-1 shrink-0">
+                ${!canSee ? `<button onclick="event.stopPropagation(); window.App.scoutPlayer('${p.id}', ${scoutCost}, false)" class="btn px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-bold">🔍</button>` : ''}
+                <button onclick="event.stopPropagation(); window.App.openPlayerDetail('${p.id}')" class="btn px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300">📋</button>
+              </div>
             </div>
             <div class="mt-1.5 flex items-center justify-between text-[11px]">
-              <span class="font-bold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ ${p.pot}</span></span>
+              <span class="font-bold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ ${canSee ? p.pot : '???'}</span></span>
               <span class="text-slate-400">가치 <b class="text-emerald-300">${formatKRW(calcTradeValue(p))}</b></span>
             </div>
             <div class="grid grid-cols-3 gap-1 mt-1 text-center text-[10px] text-slate-300">
-              <div class="bg-slate-950/70 rounded py-0.5">⚔️ ${p.mech}/${p.maxMech}</div>
-              <div class="bg-slate-950/70 rounded py-0.5">🧠 ${p.macro}/${p.maxMacro}</div>
-              <div class="bg-slate-950/70 rounded py-0.5">🤝 ${p.team}/${p.maxTeam}</div>
+              <div class="bg-slate-950/70 rounded py-0.5">⚔️ ${p.mech}/${canSee ? p.maxMech : '?'}</div>
+              <div class="bg-slate-950/70 rounded py-0.5">🧠 ${p.macro}/${canSee ? p.maxMacro : '?'}</div>
+              <div class="bg-slate-950/70 rounded py-0.5">🤝 ${p.team}/${canSee ? p.maxTeam : '?'}</div>
             </div>
           </div>
         `;
@@ -828,6 +889,12 @@
                 ${t.badge} ${t.name}
               </button>
             `).join('')}
+          </div>
+
+          <!-- 상대 구단 니즈 배너 -->
+          <div class="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-1">
+            <span>🎯 <b>${aiTeam.name} 구단 니즈:</b> <b class="text-amber-300">${needs.weakPos}</b> 포지션 보강 필요 (현재 OVR ${needs.weakOvr})${needs.wantsYouth ? ' · 🌱 21세 이하 유망주 선호' : ''}</span>
+            <span class="text-[11px] text-emerald-300 font-bold">맞춤 제안 시 성공률 UP!</span>
           </div>
 
           <!-- 트레이드 제안 요약 & 현금 조절 -->
@@ -853,11 +920,11 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="space-y-1.5">
               <div class="text-xs font-extrabold text-sky-300">📤 보낼 선수 (BLUE STORM)</div>
-              ${st.roster.map(p => miniCard(p, tr.myPlayerId === p.id, `window.App.selectTradePlayer('my', '${p.id}')`)).join('')}
+              ${st.roster.map(p => miniCard(p, tr.myPlayerId === p.id, `window.App.selectTradePlayer('my', '${p.id}')`, true)).join('')}
             </div>
             <div class="space-y-1.5">
               <div class="text-xs font-extrabold text-rose-300">📥 데려올 선수 (${aiTeam.badge} ${aiTeam.name} · 자금 ${formatKRW(aiTeam.budget)})</div>
-              ${aiTeam.roster.map(p => miniCard(p, tr.aiPlayerId === p.id, `window.App.selectTradePlayer('ai', '${p.id}')`)).join('')}
+              ${aiTeam.roster.map(p => miniCard(p, tr.aiPlayerId === p.id, `window.App.selectTradePlayer('ai', '${p.id}')`, false)).join('')}
             </div>
           </div>
         </div>
@@ -896,11 +963,10 @@
 
       const myP = st.roster[myIdx];
       const aiP = aiTeam.roster[aiIdx];
-      const myVal = calcTradeValue(myP) + tr.cash;
-      const aiVal = calcTradeValue(aiP);
-      const ratio = myVal / Math.max(1, aiVal);
+      const ev = this.calcTradeEval(myP, aiP, aiTeam, tr.cash);
+      const ratio = ev.ratio;
 
-      const accepted = ratio >= 1.04 || (ratio >= 0.92 && Math.random() < 0.72) || (ratio >= 0.85 && Math.random() < 0.25);
+      const accepted = ratio >= 1.04 || (ratio >= 0.90 && Math.random() < 0.75) || (ratio >= 0.83 && Math.random() < 0.30);
       if (!accepted) {
         this.toast(`❌ ${aiTeam.name}이(가) 트레이드를 거절했습니다. 현금을 더 얹어보세요.`);
         return;
@@ -967,7 +1033,7 @@
           cond: 95,
           salary: calcMarketSalary(ovr, pot),
           contract: 2,
-          scouted: true
+          scouted: false
         },
         round: 1, // 1: 탐색전, 2: 눈치싸움, 3: 최종 결전
         basePrice,
@@ -991,6 +1057,8 @@
       const minBid = a.highBid + 100;
       const maxSlider = Math.max(minBid, Math.min(this.state.money, a.highBid + 4000));
       a.sliderVal = clamp(a.sliderVal, minBid, maxSlider);
+      const sc = p.scouted;
+      const scoutCost = this.getScoutCost();
 
       return `
         <div class="space-y-3">
@@ -998,18 +1066,25 @@
             <div class="flex items-center justify-between gap-2">
               <div>
                 <div class="text-[11px] font-bold text-amber-300">🔥 S급 FA 동시 비밀 입찰 · ${a.finished ? '경매 종료' : roundNames[a.round]}</div>
-                <div class="text-base font-extrabold text-white mt-0.5">[${p.pos}] ${p.name} <span class="text-xs text-slate-300 font-normal">${p.age}세</span> <span class="text-[10px] px-1.5 py-0.5 rounded border ${potGrade(p.pot).cls} font-bold ml-1">포텐 ${potGrade(p.pot).g}</span></div>
+                <div class="text-base font-extrabold text-white mt-0.5">[${p.pos}] ${p.name} <span class="text-xs text-slate-300 font-normal">${p.age}세</span>
+                  ${sc
+                    ? `<span class="text-[10px] px-1.5 py-0.5 rounded border ${potGrade(p.pot).cls} font-bold ml-1">포텐 ${potGrade(p.pot).g}</span>`
+                    : `<span class="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800 text-slate-400 border-slate-600 font-bold ml-1">포텐 ?급</span>`}
+                </div>
               </div>
-              <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-bold whitespace-nowrap shrink-0">📋 상세</button>
+              <div class="flex items-center gap-1 shrink-0">
+                ${!sc ? `<button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost}, false)" class="btn px-2 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold whitespace-nowrap">🔍 ${formatKRW(scoutCost)}</button>` : ''}
+                <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700 text-xs font-bold whitespace-nowrap">📋 상세</button>
+              </div>
             </div>
 
             <div>
               <div class="flex items-center justify-between text-[11px] mb-1">
-                <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-300 font-normal">→ 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})</span></span>
+                <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-300 font-normal">${sc ? `→ 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})` : '→ 최대 ??? (스카우트 필요)'}</span></span>
                 <span class="text-slate-200">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
               </div>
               <div class="w-full h-2 bg-slate-900/80 rounded-full overflow-hidden relative">
-                <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>
+                ${sc ? `<div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>` : ''}
                 <div class="absolute inset-y-0 left-0 bg-gradient-to-r from-amber-400 to-rose-400 rounded-full" style="width:${p.ovr}%"></div>
               </div>
             </div>
@@ -1017,15 +1092,15 @@
             <div class="grid grid-cols-3 gap-1.5 text-center">
               <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                 <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
-                <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${p.maxMech}</span></div>
+                <div class="text-xs font-extrabold text-rose-300">${p.mech}<span class="text-[10px] text-slate-500">/${sc ? p.maxMech : '?'}</span></div>
               </div>
               <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                 <div class="text-[10px] text-slate-400">🧠 판단력</div>
-                <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${p.maxMacro}</span></div>
+                <div class="text-xs font-extrabold text-sky-300">${p.macro}<span class="text-[10px] text-slate-500">/${sc ? p.maxMacro : '?'}</span></div>
               </div>
               <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                 <div class="text-[10px] text-slate-400">🤝 팀워크</div>
-                <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${p.maxTeam}</span></div>
+                <div class="text-xs font-extrabold text-emerald-300">${p.team}<span class="text-[10px] text-slate-500">/${sc ? p.maxTeam : '?'}</span></div>
               </div>
             </div>
 
