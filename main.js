@@ -239,28 +239,71 @@
         const el = document.getElementById('screen-' + s);
         if (el) el.classList.toggle('hidden', s !== name);
       });
+      window.scrollTo(0, 0);
     },
 
-    openModal(html) {
+    _syncBodyScrollLock() {
+      const mOpen = !document.getElementById('modal-root').classList.contains('hidden');
+      const sOpen = !document.getElementById('submodal-root').classList.contains('hidden');
+      document.body.style.overflow = (mOpen || sOpen) ? 'hidden' : '';
+    },
+
+    openModal(html, modalKey = null) {
       const root = document.getElementById('modal-root');
       const box = document.getElementById('modal-box');
+      const isSame = !root.classList.contains('hidden') && modalKey && this._activeModalKey === modalKey;
+      let prevScroll = 0;
+      if (isSame) {
+        const sc = box.querySelector('.overflow-y-auto');
+        if (sc) prevScroll = sc.scrollTop;
+      }
+      this._activeModalKey = modalKey;
+      box.style.maxHeight = '100%';
       box.innerHTML = html;
       root.classList.remove('hidden');
+      this._syncBodyScrollLock();
+      if (isSame && prevScroll > 0) {
+        const sc = box.querySelector('.overflow-y-auto');
+        if (sc) {
+          sc.scrollTop = prevScroll;
+          requestAnimationFrame(() => { sc.scrollTop = prevScroll; });
+        }
+      }
     },
 
     closeModal() {
+      this._activeModalKey = null;
       document.getElementById('modal-root').classList.add('hidden');
+      this._syncBodyScrollLock();
     },
 
-    openSubModal(html) {
+    openSubModal(html, subKey = null) {
       const root = document.getElementById('submodal-root');
       const box = document.getElementById('submodal-box');
+      const isSame = !root.classList.contains('hidden') && subKey && this._activeSubModalKey === subKey;
+      let prevScroll = 0;
+      if (isSame) {
+        const sc = box.querySelector('.overflow-y-auto');
+        if (sc) prevScroll = sc.scrollTop;
+      }
+      this._activeSubModalKey = subKey;
+      box.style.maxHeight = '100%';
       box.innerHTML = html;
       root.classList.remove('hidden');
+      this._syncBodyScrollLock();
+      if (isSame && prevScroll > 0) {
+        const sc = box.querySelector('.overflow-y-auto');
+        if (sc) {
+          sc.scrollTop = prevScroll;
+          requestAnimationFrame(() => { sc.scrollTop = prevScroll; });
+        }
+      }
     },
 
     closeSubModal() {
+      this._activeSubModalKey = null;
       document.getElementById('submodal-root').classList.add('hidden');
+      this._syncBodyScrollLock();
     },
 
     toast(msg) {
@@ -499,6 +542,7 @@
         `;
       };
 
+      const prevY = window.scrollY;
       const el = document.getElementById('screen-lobby');
       el.innerHTML = `
         <!-- 다음 경기 카드 (또는 시즌 종료 결산 대기 카드) -->
@@ -598,6 +642,10 @@
           </div>
         </section>
       `;
+      if (prevY > 0 && !el.classList.contains('hidden')) {
+        window.scrollTo(0, prevY);
+        requestAnimationFrame(() => window.scrollTo(0, prevY));
+      }
     },
 
     clickSwap(playerId) {
@@ -717,7 +765,7 @@
                  </div>`}
           </div>
         </div>
-      `);
+      `, 'player:' + p.id);
     },
 
     scoutPlayer(id, cost, reopenDetail = false) {
@@ -728,7 +776,7 @@
       p.scouted = true;
       this.save();
       this.renderHeader();
-      if (!document.getElementById('modal-root').classList.contains('hidden')) {
+      if (this._activeModalKey && this._activeModalKey.startsWith('transfer:')) {
         this.openTransfer(this.transferTab);
       }
       if (reopenDetail) this.openPlayerDetail(id);
@@ -800,7 +848,7 @@
             }).join('')}
           </div>
         </div>
-      `);
+      `, 'standings');
     },
 
     // ==================== 시설 & 스폰서 ====================
@@ -833,7 +881,7 @@
             `;
           }).join('')}
         </div>
-      `);
+      `, 'facilities');
     },
 
     upgradeFacility(key, cost) {
@@ -869,7 +917,7 @@
             `;
           }).join('')}
         </div>
-      `);
+      `, 'sponsors');
     },
 
     selectSponsor(id) {
@@ -977,7 +1025,7 @@
           <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 경매</button>
         </div>
         <div class="p-4 overflow-y-auto">${bodyHtml}</div>
-      `);
+      `, 'transfer:' + tab);
     },
 
     renderSellBody() {
@@ -1468,6 +1516,7 @@
     },
 
     resetAuction() {
+      this._activeModalKey = null;
       this.initAuction();
       this.openTransfer('auction');
     },
@@ -1495,7 +1544,7 @@
             `;
           }).join('')}
         </div>
-      `);
+      `, 'codex');
     },
 
     openHeroDetail(heroId) {
@@ -1559,7 +1608,7 @@
             ${talRow(10, h.talents.lv10)}
           </div>
         </div>
-      `);
+      `, 'hero:' + h.id);
     },
 
     // ==================== 수동 2밴 5픽 밴픽 ====================
@@ -1602,6 +1651,7 @@
       const curPlayer = (!done && curTurn.team === 'blue' && curTurn.type === 'pick') ? starters[dr.bluePicks.length] : null;
       const used = new Set([...dr.blueBans, ...dr.redBans, ...dr.bluePicks, ...dr.redPicks]);
 
+      const prevY = window.scrollY;
       const el = document.getElementById('screen-draft');
       el.innerHTML = `
         <div class="card p-3 space-y-3">
@@ -1695,6 +1745,10 @@
           `}
         </div>
       `;
+      if (prevY > 0 && !el.classList.contains('hidden')) {
+        window.scrollTo(0, prevY);
+        requestAnimationFrame(() => window.scrollTo(0, prevY));
+      }
     },
 
     tapDraftHero(heroId) {
@@ -1924,7 +1978,7 @@
             `).join('')}
           </div>
         </div>
-      `);
+      `, 'match_result');
     },
 
     afterMatchModal(seasonOver) {
@@ -2109,7 +2163,7 @@
           <span class="text-xs text-slate-400">${allDone ? '모든 협상이 완료되었습니다!' : '만료 선수 협상을 모두 완료하세요.'}</span>
           <button ${!allDone ? 'disabled' : ''} onclick="window.App.startNextSeason()" class="btn px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 text-white text-xs font-extrabold whitespace-nowrap">🚀 시즌 ${this.state.season + 1} 개막</button>
         </div>
-      `);
+      `, 'renewal:' + this.state.season);
     },
 
     setRenewalYears(playerId, years) {
