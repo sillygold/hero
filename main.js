@@ -1,7 +1,8 @@
-// main.js - 히어로즈 아레나 매니저 핵심 로직 (리그, 경제, 시설, 동시 비밀 입찰 경매, 재계약, 수동 밴픽)
+// main.js - v5.0 10팀 리그, 플레이오프, 국제 마스터즈전, 스토브리그(이적 기간 FA/경매 분리)
 (function () {
   const D = window.GAME_DATA;
   const SAVE_KEY = 'heroes_arena_manager_v2';
+  const REG_WEEKS = 9; // 10개 구단 싱글 라운드로빈 9주
 
   const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
@@ -21,8 +22,8 @@
 
   function potGrade(pot) {
     if (pot >= 92) return { g: 'S급', cls: 'bg-amber-500/20 text-amber-300 border-amber-400/50' };
-    if (pot >= 85) return { g: 'A급', cls: 'bg-purple-500/20 text-purple-300 border-purple-400/50' };
-    if (pot >= 78) return { g: 'B급', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/50' };
+    if (pot >= 85) return { g: 'A급', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' };
+    if (pot >= 78) return { g: 'B급', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' };
     return { g: 'C급', cls: 'bg-slate-700/60 text-slate-300 border-slate-600' };
   }
 
@@ -52,6 +53,39 @@
     };
   }
 
+  function createPlayer(namePool, pos, minOvr, maxOvr, ageMin = 18, ageMax = 25, contract = 1) {
+    const name = (namePool && namePool.length ? namePool.pop() : null) || ('Pro' + rand(10, 999));
+    const age = rand(ageMin, ageMax);
+    const mech = rand(minOvr - 4, maxOvr + 4);
+    const macro = rand(minOvr - 4, maxOvr + 4);
+    const team = rand(minOvr - 4, maxOvr + 4);
+    const ovr = Math.round((mech + macro + team) / 3);
+    const bonusPot = age <= 20 ? rand(10, 26) : (age <= 23 ? rand(4, 15) : rand(0, 6));
+    const maxMech = clamp(mech + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), mech, 99);
+    const maxMacro = clamp(macro + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), macro, 99);
+    const maxTeam = clamp(team + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), team, 99);
+    const pot = Math.round((maxMech + maxMacro + maxTeam) / 3);
+    const heroIds = [...D.HEROES].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id);
+    return {
+      id: 'p_' + Math.random().toString(36).slice(2, 9),
+      name,
+      pos,
+      age,
+      mech: clamp(mech, 45, 99),
+      macro: clamp(macro, 45, 99),
+      team: clamp(team, 45, 99),
+      ovr: clamp(ovr, 45, 99),
+      maxMech, maxMacro, maxTeam,
+      pot: clamp(pot, ovr, 99),
+      trait: pick(D.TRAITS).name,
+      most: heroIds,
+      cond: rand(82, 98),
+      salary: calcMarketSalary(ovr, pot),
+      contract,
+      scouted: false
+    };
+  }
+
   const FACILITIES = [
     { key: 'train',     name: '🏋️ 훈련장',       desc: '주간 선수 능력치 성장 확률 및 상승폭 증가', baseCost: 2200 },
     { key: 'analyst',   name: '📊 전력 분석실',   desc: '경기 경험치 +5%/Lv & 밴픽 상대 정보 제공', baseCost: 2000 },
@@ -72,7 +106,7 @@
     auction: null,
     renewal: null,
     swapSourceId: null,
-    transferTab: 'fa',
+    transferTab: 'trade',
     trade: { aiTeamId: null, myPlayerId: null, aiPlayerId: null, cash: 0 },
 
     init() {
@@ -99,6 +133,35 @@
         if (typeof parsed.fanBase !== 'number') parsed.fanBase = 100;
         if (typeof parsed.winStreak !== 'number') parsed.winStreak = 0;
         if (typeof parsed.activityDoneWeek !== 'number') parsed.activityDoneWeek = 0;
+        if (!parsed.phase) parsed.phase = parsed.week > REG_WEEKS ? 'transfer' : 'regular';
+        if (!parsed.trophies) parsed.trophies = { league: 0, masters: 0, history: [] };
+        if (typeof parsed.auctionDoneSeason !== 'number') parsed.auctionDoneSeason = 0;
+
+        // 6팀 구버전 세이브 -> 10팀 자동 마이그레이션
+        const existingIds = new Set(parsed.aiTeams.map(t => t.id));
+        const usedNames = new Set([
+          ...parsed.roster.map(p => p.name),
+          ...(parsed.faPool || []).map(p => p.name),
+          ...parsed.aiTeams.flatMap(t => t.roster.map(p => p.name))
+        ]);
+        const namePool = D.PRO_NAMES.filter(n => !usedNames.has(n)).sort(() => Math.random() - 0.5);
+        let addedTeam = false;
+        D.AI_TEAMS.forEach((t, idx) => {
+          if (!existingIds.has(t.id)) {
+            const base = idx < 3 ? 74 : (idx < 7 ? 69 : 65);
+            const members = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, 2));
+            parsed.aiTeams.push({
+              id: t.id, name: t.name, style: t.style, budget: t.budget,
+              maxBidRatio: t.maxBidRatio, color: t.color, badge: t.badge,
+              wins: 0, losses: 0, roster: members
+            });
+            addedTeam = true;
+          }
+        });
+        if (addedTeam || !parsed.schedule || parsed.schedule.length !== REG_WEEKS) {
+          parsed.schedule = this.buildSchedule(parsed.aiTeams);
+          if (parsed.week > REG_WEEKS && parsed.phase === 'regular') parsed.week = REG_WEEKS;
+        }
         this.state = parsed;
         return true;
       } catch (e) {
@@ -109,48 +172,14 @@
     newGame(confirmAsk = true) {
       if (confirmAsk && !confirm('현재 진행 중인 시즌을 초기화하고 새 게임을 시작할까요?')) return;
       const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
-      const takeName = () => namePool.pop() || ('Pro' + rand(10, 99));
 
-      const makePlayer = (pos, minOvr, maxOvr, ageMin = 18, ageMax = 25, contract = 1) => {
-        const age = rand(ageMin, ageMax);
-        const mech = rand(minOvr - 4, maxOvr + 4);
-        const macro = rand(minOvr - 4, maxOvr + 4);
-        const team = rand(minOvr - 4, maxOvr + 4);
-        const ovr = Math.round((mech + macro + team) / 3);
-        const bonusPot = age <= 20 ? rand(10, 26) : (age <= 23 ? rand(4, 15) : rand(0, 6));
-        const maxMech = clamp(mech + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), mech, 99);
-        const maxMacro = clamp(macro + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), macro, 99);
-        const maxTeam = clamp(team + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), team, 99);
-        const pot = Math.round((maxMech + maxMacro + maxTeam) / 3);
-        const heroIds = [...D.HEROES].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id);
-        return {
-          id: 'p_' + Math.random().toString(36).slice(2, 9),
-          name: takeName(),
-          pos,
-          age,
-          mech: clamp(mech, 45, 99),
-          macro: clamp(macro, 45, 99),
-          team: clamp(team, 45, 99),
-          ovr: clamp(ovr, 45, 99),
-          maxMech, maxMacro, maxTeam,
-          pot: clamp(pot, ovr, 99),
-          trait: pick(D.TRAITS).name,
-          most: heroIds,
-          cond: rand(82, 98),
-          salary: calcMarketSalary(ovr, pot),
-          contract,
-          scouted: false
-        };
-      };
-
-      const roster = D.POSITIONS.map(pos => makePlayer(pos, 67, 74, 19, 24, rand(1, 2)));
-      // 벤치 유망주 2명
-      roster.push(makePlayer('MID', 58, 66, 18, 20, 1));
-      roster.push(makePlayer('ADC', 58, 66, 18, 20, 2));
+      const roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 68, 75, 19, 24, rand(1, 2)));
+      roster.push(createPlayer(namePool, 'MID', 59, 67, 18, 20, 1));
+      roster.push(createPlayer(namePool, 'ADC', 59, 67, 18, 20, 2));
 
       const aiTeams = D.AI_TEAMS.map((t, idx) => {
-        const base = idx < 2 ? 73 : (idx < 4 ? 69 : 65);
-        const members = D.POSITIONS.map(pos => makePlayer(pos, base - 3, base + 4, 19, 26, 2));
+        const base = idx < 3 ? 74 : (idx < 7 ? 69 : 65);
+        const members = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, 2));
         return {
           id: t.id, name: t.name, style: t.style, budget: t.budget,
           maxBidRatio: t.maxBidRatio, color: t.color, badge: t.badge,
@@ -158,27 +187,32 @@
         };
       });
 
-      const faPool = Array.from({ length: 8 }, (_, i) =>
-        makePlayer(D.POSITIONS[i % 5], 62, 77, 18, 26, 1)
+      const faPool = Array.from({ length: 10 }, (_, i) =>
+        createPlayer(namePool, D.POSITIONS[i % 5], 63, 78, 18, 26, 1)
       );
 
       this.state = {
         season: 1,
         week: 1,
-        money: 12000, // 1억 2,000만원
+        phase: 'regular', // 'regular' | 'playoff' | 'masters' | 'transfer'
+        playoff: null,
+        masters: null,
+        trophies: { league: 0, masters: 0, history: [] },
+        money: 12000,
         wins: 0,
         losses: 0,
         roster,
         aiTeams,
         faPool,
-        usedNames: D.PRO_NAMES.filter(n => !namePool.includes(n)),
         facilities: { train: 1, analyst: 1, scout: 1, lounge: 1, marketing: 1 },
         sponsorId: 'sp_safe',
         fanBase: 100,
         winStreak: 0,
         activityDoneWeek: 0,
         schedule: this.buildSchedule(aiTeams),
-        auctionDoneWeek: 0
+        renewalDoneSeason: 0,
+        auctionDoneSeason: 0,
+        prizePaidSeason: 0
       };
       this.draft = null;
       this.auction = null;
@@ -186,36 +220,45 @@
       this.save();
       this.showScreen('lobby');
       this.renderAll();
-      this.toast('🎮 새 시즌이 시작되었습니다!');
+      this.toast('🎮 10개 구단 정규 시즌이 개막했습니다!');
     },
 
     buildSchedule(aiTeams) {
-      // 6개 팀(0: 내팀, 1~5: AI) 10주 더블 라운드로빈
+      // 10개 팀(player + AI 9팀) 9주 싱글 라운드로빈 (매주 5경기)
       const ids = ['player', ...aiTeams.map(t => t.id)];
+      const n = ids.length;
       const rounds = [];
       const arr = [...ids];
-      for (let r = 0; r < 5; r++) {
+      for (let r = 0; r < n - 1; r++) {
         const pairs = [];
-        for (let i = 0; i < 3; i++) {
-          pairs.push({ a: arr[i], b: arr[5 - i], winner: null });
+        for (let i = 0; i < n / 2; i++) {
+          pairs.push({ a: arr[i], b: arr[n - 1 - i], winner: null });
         }
         rounds.push(pairs);
         arr.splice(1, 0, arr.pop());
       }
-      // 2라운드(6~10주) 홈/어웨이 반전
-      const second = rounds.map(r => r.map(m => ({ a: m.b, b: m.a, winner: null })));
-      return [...rounds, ...second];
+      return rounds;
     },
 
     getTeamById(id) {
       if (id === 'player') {
         const starters = this.state.roster.slice(0, 5);
         const avg = Math.round(starters.reduce((a, p) => a + p.ovr, 0) / starters.length);
-        return { id: 'player', name: 'BLUE STORM', style: 'MY', budget: this.state.money, wins: this.state.wins, losses: this.state.losses, avgOvr: avg, roster: starters };
+        return { id: 'player', name: 'BLUE STORM', style: 'MY', badge: '⚡', budget: this.state.money, wins: this.state.wins, losses: this.state.losses, avgOvr: avg, roster: starters };
       }
       const t = this.state.aiTeams.find(x => x.id === id);
-      const avg = Math.round(t.roster.reduce((a, p) => a + p.ovr, 0) / t.roster.length);
-      return { ...t, avgOvr: avg };
+      if (t) {
+        const avg = Math.round(t.roster.reduce((a, p) => a + p.ovr, 0) / t.roster.length);
+        return { ...t, avgOvr: avg };
+      }
+      if (this.state.masters && this.state.masters.intlTeams) {
+        const it = this.state.masters.intlTeams.find(x => x.id === id);
+        if (it) {
+          const avg = Math.round(it.roster.reduce((a, p) => a + p.ovr, 0) / it.roster.length);
+          return { ...it, avgOvr: avg };
+        }
+      }
+      return null;
     },
 
     getStandings() {
@@ -225,13 +268,50 @@
     },
 
     getCurrentWeekMatch() {
-      if (!this.state || !this.state.schedule) return null;
-      const wk = this.state.schedule[this.state.week - 1];
-      if (!wk) return null;
-      const myMatch = wk.find(m => m.a === 'player' || m.b === 'player');
-      if (!myMatch) return null;
-      const oppId = myMatch.a === 'player' ? myMatch.b : myMatch.a;
-      return { weekMatches: wk, myMatch, opponent: this.getTeamById(oppId) };
+      const st = this.state;
+      if (!st) return null;
+      if (st.phase === 'regular') {
+        if (!st.schedule) return null;
+        const wk = st.schedule[st.week - 1];
+        if (!wk) return null;
+        const myMatch = wk.find(m => m.a === 'player' || m.b === 'player');
+        if (!myMatch) return null;
+        const oppId = myMatch.a === 'player' ? myMatch.b : myMatch.a;
+        return { mode: 'regular', weekMatches: wk, myMatch, opponent: this.getTeamById(oppId), label: `WEEK ${st.week}/${REG_WEEKS} 정규 리그` };
+      }
+      if (st.phase === 'playoff' && st.playoff && !st.playoff.finished) {
+        const po = st.playoff;
+        if (po.stage === 'semi') {
+          const myM = po.semis.find(m => m.a === 'player' || m.b === 'player');
+          if (!myM) return null;
+          const oppId = myM.a === 'player' ? myM.b : myM.a;
+          return { mode: 'playoff', stage: 'semi', myMatch: myM, opponent: this.getTeamById(oppId), label: '🏆 플레이오프 4강전' };
+        }
+        if (po.stage === 'final' && po.final) {
+          const myM = po.final;
+          const oppId = myM.a === 'player' ? myM.b : myM.a;
+          return { mode: 'playoff', stage: 'final', myMatch: myM, opponent: this.getTeamById(oppId), label: '🏆 플레이오프 결승전' };
+        }
+      }
+      if (st.phase === 'masters' && st.masters && !st.masters.finished) {
+        const ms = st.masters;
+        if (ms.stage === 'semi') {
+          const myM = ms.semis.find(m => m.a === 'player' || m.b === 'player');
+          if (!myM) return null;
+          const oppId = myM.a === 'player' ? myM.b : myM.a;
+          return { mode: 'masters', stage: 'semi', myMatch: myM, opponent: this.getTeamById(oppId), label: '🌍 국제 마스터즈 4강전' };
+        }
+        if (ms.stage === 'final' && ms.final) {
+          const myM = ms.final;
+          const oppId = myM.a === 'player' ? myM.b : myM.a;
+          return { mode: 'masters', stage: 'final', myMatch: myM, opponent: this.getTeamById(oppId), label: '🌍 국제 마스터즈 결승전' };
+        }
+      }
+      return null;
+    },
+
+    isTransferWindow() {
+      return this.state && this.state.phase === 'transfer';
     },
 
     showScreen(name) {
@@ -326,8 +406,13 @@
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
       const starters = st.roster.slice(0, 5);
       const avgOvr = Math.round(starters.reduce((a, p) => a + p.ovr, 0) / starters.length);
-      document.getElementById('hdr-season').textContent = `시즌 ${st.season} · W${Math.min(st.week, 10)}/10`;
-      document.getElementById('hdr-record').textContent = `${st.wins}승 ${st.losses}패 (${myRank}위)`;
+      let phaseTxt = `시즌 ${st.season} · W${Math.min(st.week, REG_WEEKS)}/${REG_WEEKS}`;
+      if (st.phase === 'playoff') phaseTxt = `시즌 ${st.season} · 🏆 플레이오프`;
+      else if (st.phase === 'masters') phaseTxt = `시즌 ${st.season} · 🌍 국제 마스터즈`;
+      else if (st.phase === 'transfer') phaseTxt = `시즌 ${st.season} · 💼 스토브리그`;
+      document.getElementById('hdr-season').textContent = phaseTxt;
+      const tr = st.trophies || { league: 0, masters: 0 };
+      document.getElementById('hdr-record').textContent = `${st.wins}승 ${st.losses}패 (${myRank}위)${(tr.league || tr.masters) ? ` · 🏆${tr.league} 🌍${tr.masters}` : ''}`;
       document.getElementById('hdr-ovr').textContent = `평균 OVR ${avgOvr}`;
       document.getElementById('hdr-money').textContent = formatKRW(st.money);
     },
@@ -366,7 +451,7 @@
     },
 
     getTotalWeek() {
-      return (this.state.season - 1) * 10 + this.state.week;
+      return (this.state.season - 1) * REG_WEEKS + Math.min(this.state.week, REG_WEEKS);
     },
 
     getSellLockRemaining(p) {
@@ -404,7 +489,6 @@
 
     getSellOffer(p) {
       const baseVal = calcTradeValue(p);
-      // 해당 포지션이 필요한 AI 구단 중 자금 여유가 있는 구단 우선 매칭
       const needTeam = this.state.aiTeams
         .filter(t => getAiTeamNeeds(t).weakPos === p.pos && t.budget >= baseVal * 0.6)
         .sort((a, b) => b.budget - a.budget)[0];
@@ -440,7 +524,6 @@
       st.roster.splice(idx, 1);
       st.money += offer.price;
 
-      // 매수 구단 로스터에 합류 (가장 약한 같은 포지션 또는 최저 OVR 선수는 FA로 방출)
       if (offer.buyer) {
         offer.buyer.budget = Math.max(2000, offer.buyer.budget - offer.price);
         let dropIdx = offer.buyer.roster.findIndex(x => x.pos === p.pos);
@@ -451,7 +534,7 @@
         if (dropIdx >= 0) {
           const dropped = offer.buyer.roster[dropIdx];
           dropped.scouted = false;
-          if (st.faPool.length < 12) st.faPool.push(dropped);
+          if (st.faPool.length < 14) st.faPool.push(dropped);
           offer.buyer.roster[dropIdx] = p;
         }
       }
@@ -463,11 +546,10 @@
       this.toast(`💰 ${p.name} 매각 완료! +${formatKRW(offer.price)} 입금`);
     },
 
-    // ==================== 로비 화면 (풀 스탯 로스터 카드) ====================
+    // ==================== 로비 화면 ====================
     renderLobby() {
       const st = this.state;
       const cur = this.getCurrentWeekMatch();
-      const sp = SPONSORS.find(x => x.id === st.sponsorId) || SPONSORS[0];
       const totalSalary = st.roster.reduce((a, p) => a + p.salary, 0);
       const map = D.MAPS[(st.week + st.season) % D.MAPS.length];
       const baseInc = this.calcWeeklyIncomeBreakdown(false, false);
@@ -476,6 +558,8 @@
       const mktLv = st.facilities.marketing || 1;
       const streamGain = Math.round(((350 + (st.fanBase || 100) * 2.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
       const promoGain = 400 + (mktLv - 1) * 90;
+      const isTW = this.isTransferWindow();
+      const renewalDone = st.renewalDoneSeason === st.season;
 
       const renderPlayerCard = (p, isStarter) => {
         const pg = potGrade(p.pot);
@@ -499,7 +583,6 @@
               </div>
             </div>
 
-            <!-- OVR 현재 -> 최대 잠재력 이중 막대 -->
             <div class="mt-2">
               <div class="flex items-center justify-between text-[11px] mb-1">
                 <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ 최대 ${p.pot} (+${gap})</span></span>
@@ -511,7 +594,6 @@
               </div>
             </div>
 
-            <!-- 3대 세부 스탯 -->
             <div class="grid grid-cols-3 gap-1.5 mt-2 text-center">
               <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                 <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
@@ -527,7 +609,6 @@
               </div>
             </div>
 
-            <!-- 특성 · 모스트 · 주급 · 계약 -->
             <div class="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-300">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
@@ -542,48 +623,71 @@
         `;
       };
 
+      let heroCardHtml = '';
+      if (cur) {
+        const isPO = cur.mode === 'playoff';
+        const isMS = cur.mode === 'masters';
+        const borderCls = isMS ? 'border-amber-400/70 bg-gradient-to-r from-amber-950/40 to-indigo-950/40' : (isPO ? 'border-purple-400/70 bg-gradient-to-r from-purple-950/40 to-slate-900' : 'border-sky-500/40');
+        const labelCls = isMS ? 'text-amber-300' : (isPO ? 'text-purple-300' : 'text-sky-400');
+        heroCardHtml = `
+          <section class="card p-3.5 ${borderCls}">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div>
+                <div class="text-[11px] font-extrabold ${labelCls}">${cur.label}</div>
+                <div class="text-base font-extrabold text-white mt-0.5">
+                  BLUE STORM <span class="text-slate-400 font-normal">vs</span> ${cur.opponent.badge} ${cur.opponent.name}
+                  <span class="text-xs font-bold text-amber-300 ml-1">(OVR ${cur.opponent.avgOvr})</span>
+                </div>
+                <div class="text-xs text-slate-400 mt-0.5">전장: <b class="text-slate-200">${map.icon} ${map.name}</b> · 팬덤 <b class="text-pink-300">♥ ${st.fanBase || 100}</b>${(st.winStreak || 0) >= 2 ? ` · <b class="text-amber-300">🔥 ${st.winStreak}연승</b>` : ''}</div>
+                ${cur.mode === 'regular' ? `
+                <div class="text-[11px] text-slate-300 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
+                  <span>기본수입 <b class="text-emerald-400">+${formatKRW(baseInc.totalIncome)}</b> (승리 시 <b class="text-emerald-300">+${formatKRW(winInc.totalIncome)}</b>)</span>
+                  <span>· 주급 <b class="text-rose-400">-${formatKRW(totalSalary)}</b></span>
+                  <span>· 이적센터: <b class="text-indigo-300">트레이드/판매 전용</b></span>
+                </div>` : `
+                <div class="text-[11px] text-amber-200 mt-1">
+                  ${isMS ? '🌍 세계 최강 해외 구단과의 단판 토너먼트! 우승 시 상금 +3억원 & 국제 마스터즈 트로피 획득!' : '🏆 상위 4팀 단판 플레이오프! 우승 시 리그 트로피 +1억 5,000만원 & 🌍 국제 마스터즈전 진출!'}
+                </div>`}
+              </div>
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <button onclick="window.App.startDraft()" class="btn col-span-2 py-2.5 rounded-xl bg-gradient-to-r ${isMS ? 'from-amber-500 to-rose-600' : (isPO ? 'from-purple-600 to-indigo-600' : 'from-sky-600 to-indigo-600')} hover:brightness-110 text-white font-extrabold text-sm shadow-lg">
+                ⚔️ 밴픽 &amp; 경기 시작
+              </button>
+              <button onclick="window.App.quickSkipFromLobby()" class="btn py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap">
+                ⚡ 1경기 스킵
+              </button>
+            </div>
+          </section>
+        `;
+      } else if (isTW) {
+        heroCardHtml = `
+          <section class="card p-4 border-emerald-400/70 bg-gradient-to-r from-emerald-950/40 to-sky-950/40 space-y-3">
+            <div>
+              <div class="text-[11px] font-extrabold text-emerald-300">💼 시즌 ${st.season} 스토브리그 (이적 기간 오픈!)</div>
+              <div class="text-base font-extrabold text-white mt-0.5">FA 영입 &amp; S급 비밀 입찰 경매가 열렸습니다!</div>
+              <div class="text-xs text-slate-300 mt-1">이적 기간 동안만 FA 영입과 S급 경매 입찰이 가능합니다. 재계약과 전력 보강을 마친 뒤 다음 시즌을 개막하세요.</div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <button onclick="window.App.openTransfer('fa')" class="btn py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs">📋 FA 영입</button>
+              <button onclick="window.App.openTransfer('auction')" class="btn py-2.5 rounded-xl ${st.auctionDoneSeason === st.season ? 'bg-slate-700 text-slate-300' : 'bg-rose-600 hover:bg-rose-500 text-white'} font-extrabold text-xs">${st.auctionDoneSeason === st.season ? '✅ 경매 마감' : '🔥 S급 경매 (1회)'}</button>
+              <button onclick="window.App.openRenewalModal()" class="btn py-2.5 rounded-xl ${renewalDone ? 'bg-slate-700 text-emerald-300' : 'bg-amber-500 text-slate-950'} font-extrabold text-xs">
+                ${renewalDone ? '✅ 재계약 완료' : '✍️ 만료 재계약'}
+              </button>
+              <button ${!renewalDone ? 'disabled' : ''} onclick="window.App.startNextSeason()" class="btn py-2.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 text-white font-extrabold text-xs">
+                🚀 시즌 ${st.season + 1} 개막
+              </button>
+            </div>
+          </section>
+        `;
+      }
+
       const prevY = window.scrollY;
       const el = document.getElementById('screen-lobby');
       el.innerHTML = `
-        <!-- 다음 경기 카드 (또는 시즌 종료 결산 대기 카드) -->
-        ${cur ? `
-        <section class="card p-3.5 border-sky-500/40">
-          <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-            <div>
-              <div class="text-[11px] font-bold text-sky-400">WEEK ${st.week}/10 정규 리그 매치</div>
-              <div class="text-base font-extrabold text-white mt-0.5">
-                BLUE STORM <span class="text-slate-400 font-normal">vs</span> ${cur.opponent.badge} ${cur.opponent.name}
-                <span class="text-xs font-bold text-amber-300 ml-1">(OVR ${cur.opponent.avgOvr})</span>
-              </div>
-              <div class="text-xs text-slate-400 mt-0.5">전장: <b class="text-slate-200">${map.icon} ${map.name}</b> · 팬덤 <b class="text-pink-300">♥ ${st.fanBase || 100}</b>${(st.winStreak || 0) >= 2 ? ` · <b class="text-amber-300">🔥 ${st.winStreak}연승</b>` : ''}</div>
-              <div class="text-[11px] text-slate-300 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-                <span>기본수입 <b class="text-emerald-400">+${formatKRW(baseInc.totalIncome)}</b> (승리 시 <b class="text-emerald-300">+${formatKRW(winInc.totalIncome)}</b>)</span>
-                <span>· 주급 <b class="text-rose-400">-${formatKRW(totalSalary)}</b></span>
-                <span>· 예상순익 <b class="${baseInc.net >= 0 ? 'text-sky-300' : 'text-amber-300'}">${baseInc.net >= 0 ? '+' : ''}${formatKRW(baseInc.net)}</b></span>
-              </div>
-            </div>
-          </div>
-          <div class="grid grid-cols-3 gap-2">
-            <button onclick="window.App.startDraft()" class="btn col-span-2 py-2.5 rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg">
-              ⚔️ 밴픽 &amp; 경기 시작
-            </button>
-            <button onclick="window.App.quickSkipFromLobby()" class="btn py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-extrabold text-xs sm:text-sm whitespace-nowrap">
-              ⚡ 1경기 스킵
-            </button>
-          </div>
-        </section>
-        ` : `
-        <section class="card p-4 border-amber-400/60 bg-gradient-to-r from-amber-950/30 to-slate-900">
-          <div class="text-[11px] font-bold text-amber-300">🏆 시즌 ${st.season} 정규 리그 종료 (${st.wins}승 ${st.losses}패)</div>
-          <div class="text-base font-extrabold text-white mt-0.5">10주차 모든 경기가 완료되었습니다!</div>
-          <div class="text-xs text-slate-300 mt-1">순위 상금을 정산하고 만료 선수 재계약 협상을 진행해 다음 시즌을 개막하세요.</div>
-          <button onclick="window.App.openSeasonSettlement()" class="btn mt-3 w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-extrabold text-sm shadow-lg">
-            🏆 시즌 결산 &amp; 재계약 협상 열기
-          </button>
-        </section>
-        `}
+        ${heroCardHtml}
 
-        <!-- 주간 구단 활동 (부수입 / 컨디션 관리, 주 1회) -->
+        ${st.phase === 'regular' ? `
         <section class="card p-3 border-emerald-500/30">
           <div class="flex items-center justify-between gap-2 mb-2">
             <span class="text-xs font-extrabold text-emerald-300">📣 이번 주 구단 활동 (주 1회 선택)</span>
@@ -606,23 +710,26 @@
               <div class="text-[10px] text-slate-400">수익 없음</div>
             </button>
           </div>
-        </section>
+        </section>` : ''}
 
         <!-- 구단 메뉴 바 -->
         <section class="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
           <button onclick="window.App.openStandings()" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-amber-300 whitespace-nowrap">🏆 순위표</button>
-          <button onclick="window.App.openTransfer('fa')" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-emerald-300 whitespace-nowrap">💼 이적센터</button>
+          <button onclick="window.App.openTransfer('${isTW ? 'fa' : 'trade'}')" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-emerald-300 whitespace-nowrap">${isTW ? '🔥 이적시장' : '🤝 트레이드'}</button>
           <button onclick="window.App.openFacilities()" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-sky-300 whitespace-nowrap">🏢 시설</button>
           <button onclick="window.App.openSponsors()" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-purple-300 whitespace-nowrap">🤝 스폰서</button>
           <button onclick="window.App.openCodex()" class="btn card py-2.5 px-2 text-center hover:border-sky-400 text-xs font-bold text-cyan-300 whitespace-nowrap">📖 영웅도감</button>
-          <button onclick="window.App.fastForwardToRenewal()" class="btn card py-2.5 px-2 text-center hover:border-amber-400 text-xs font-bold text-rose-300 whitespace-nowrap">⏩ 시즌종료</button>
+          <button onclick="window.App.fastForwardRegular()" class="btn card py-2.5 px-2 text-center hover:border-amber-400 text-xs font-bold text-rose-300 whitespace-nowrap">⏩ 정규종료</button>
         </section>
 
         <!-- 주전 로스터 (5인) -->
         <section class="card p-3 space-y-2">
           <div class="flex items-center justify-between">
             <h2 class="text-sm font-extrabold text-sky-300">⭐ 주전 로스터 (5인)</h2>
-            <button onclick="window.App.newGame(true)" class="text-[11px] text-slate-400 hover:text-rose-400">🔄 새 게임</button>
+            <div class="flex items-center gap-2">
+              <button onclick="window.App.openHallOfFame()" class="text-[11px] text-amber-300 hover:underline font-bold">🏆 우승기록</button>
+              <button onclick="window.App.newGame(true)" class="text-[11px] text-slate-400 hover:text-rose-400">🔄 새 게임</button>
+            </div>
           </div>
           <div class="space-y-2">
             ${st.roster.slice(0, 5).map(p => renderPlayerCard(p, true)).join('')}
@@ -638,7 +745,7 @@
           <div class="space-y-2">
             ${st.roster.slice(5).length
               ? st.roster.slice(5).map(p => renderPlayerCard(p, false)).join('')
-              : '<div class="text-xs text-slate-500 text-center py-3">벤치 선수가 없습니다. 이적 센터에서 영입해 보세요.</div>'}
+              : '<div class="text-xs text-slate-500 text-center py-3">벤치 선수가 없습니다. 스토브리그 이적 기간에 영입해 보세요.</div>'}
           </div>
         </section>
       `;
@@ -646,6 +753,37 @@
         window.scrollTo(0, prevY);
         requestAnimationFrame(() => window.scrollTo(0, prevY));
       }
+    },
+
+    openHallOfFame() {
+      const tr = this.state.trophies || { league: 0, masters: 0, history: [] };
+      this.openModal(`
+        <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
+          <h3 class="text-base font-extrabold text-amber-300">🏆 구단 명예의 전당</h3>
+          <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold">✕ 닫기</button>
+        </div>
+        <div class="p-4 overflow-y-auto space-y-3">
+          <div class="grid grid-cols-2 gap-2 text-center">
+            <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40">
+              <div class="text-xs text-purple-300 font-bold">🏆 리그 플레이오프 우승</div>
+              <div class="text-2xl font-extrabold text-white mt-1">${tr.league}회</div>
+            </div>
+            <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-400/50">
+              <div class="text-xs text-amber-300 font-bold">🌍 국제 마스터즈 우승</div>
+              <div class="text-2xl font-extrabold text-amber-300 mt-1">${tr.masters}회</div>
+            </div>
+          </div>
+          <div class="space-y-1.5">
+            <div class="text-xs font-extrabold text-slate-300">📜 시즌별 기록</div>
+            ${tr.history && tr.history.length ? tr.history.slice().reverse().map(h => `
+              <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs flex items-center justify-between">
+                <span class="font-bold text-white">시즌 ${h.season} · 정규 ${h.rank}위 (${h.record})</span>
+                <span class="text-amber-300 font-bold">${h.result}</span>
+              </div>
+            `).join('') : '<div class="text-xs text-slate-500 text-center py-4">아직 완료된 시즌 기록이 없습니다.</div>'}
+          </div>
+        </div>
+      `, 'hof');
     },
 
     clickSwap(playerId) {
@@ -783,42 +921,43 @@
       this.toast(`🔍 ${p.name} 스카우트 완료! (포텐 ${potGrade(p.pot).g} · 최대 OVR ${p.pot})`);
     },
 
-    // ==================== 6팀 리그 순위표 (모바일 2줄 카드형) ====================
+    // ==================== 10팀 리그 순위표 ====================
     openStandings() {
       const st = this.state;
       const list = this.getStandings();
       const wkIdx = Math.min(st.week - 1, st.schedule.length - 1);
       const matches = st.schedule[wkIdx] || [];
-      const medals = ['🥇', '🥈', '🥉'];
+      const medals = ['🥇', '🥈', '🥉', '4️⃣'];
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-base font-extrabold text-amber-300">🏆 시즌 ${st.season} 리그 순위표 (WEEK ${Math.min(st.week, 10)}/10)</h3>
-            <p class="text-xs text-slate-400">6개 구단 순위 · 평균 OVR · 보유 자금 및 이번 주 3경기</p>
+            <h3 class="text-base font-extrabold text-amber-300">🏆 시즌 ${st.season} 10개 구단 순위표 (W${Math.min(st.week, REG_WEEKS)}/${REG_WEEKS})</h3>
+            <p class="text-xs text-slate-400">상위 4팀 플레이오프 진출 · 우승 시 🌍 국제 마스터즈전 진출</p>
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
         <div class="p-4 overflow-y-auto space-y-4">
-          <div class="space-y-2">
+          <div class="space-y-1.5">
             ${list.map((t, idx) => {
               const isMe = t.id === 'player';
               const games = t.wins + t.losses;
               const wr = games ? Math.round((t.wins / games) * 100) : 0;
+              const isPOZone = idx < 4;
               return `
-                <div class="p-3 rounded-xl border ${isMe ? 'bg-sky-950/60 border-sky-400/70' : 'bg-slate-900/80 border-slate-800'}">
+                <div class="p-2.5 rounded-xl border ${isMe ? 'bg-sky-950/60 border-sky-400/70' : (isPOZone ? 'bg-slate-900/90 border-amber-500/30' : 'bg-slate-900/60 border-slate-800')}">
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
-                      <span class="text-sm font-extrabold w-7 text-center shrink-0">${medals[idx] || (idx + 1) + '위'}</span>
-                      <span class="font-extrabold text-sm ${isMe ? 'text-sky-300' : 'text-white'} truncate">${t.badge || '⚡'} ${t.name}</span>
-                      <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 whitespace-nowrap shrink-0">${t.style}</span>
+                      <span class="text-xs font-extrabold w-7 text-center shrink-0">${medals[idx] || (idx + 1) + '위'}</span>
+                      <span class="font-extrabold text-xs sm:text-sm ${isMe ? 'text-sky-300' : 'text-white'} truncate">${t.badge || '⚡'} ${t.name}</span>
+                      ${isPOZone ? '<span class="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold whitespace-nowrap">PO권</span>' : ''}
                     </div>
                     <div class="text-xs font-extrabold whitespace-nowrap shrink-0 ${isMe ? 'text-sky-300' : 'text-slate-200'}">
                       ${t.wins}승 ${t.losses}패 <span class="text-slate-400 font-normal">(${wr}%)</span>
                     </div>
                   </div>
-                  <div class="mt-1.5 flex items-center justify-between text-xs text-slate-400 pl-9">
-                    <span>평균 <b class="text-amber-300">OVR ${t.avgOvr}</b></span>
+                  <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400 pl-9">
+                    <span>평균 <b class="text-amber-300">OVR ${t.avgOvr}</b> · ${t.style}</span>
                     <span>자금 <b class="text-emerald-400">${formatKRW(t.budget)}</b></span>
                   </div>
                 </div>
@@ -826,8 +965,9 @@
             }).join('')}
           </div>
 
+          ${st.phase === 'regular' ? `
           <div class="space-y-2">
-            <h4 class="text-xs font-extrabold text-sky-300">📅 WEEK ${Math.min(st.week, 10)} 매치업 (3경기)</h4>
+            <h4 class="text-xs font-extrabold text-sky-300">📅 WEEK ${Math.min(st.week, REG_WEEKS)} 매치업 (5경기)</h4>
             ${matches.map(m => {
               const ta = this.getTeamById(m.a);
               const tb = this.getTeamById(m.b);
@@ -836,17 +976,17 @@
                 ? `<span class="text-emerald-400 font-bold">승자: ${this.getTeamById(m.winner).name}</span>`
                 : (isMine ? '<span class="text-sky-300 font-bold">⚔️ 내 경기 예정</span>' : '<span class="text-slate-400">경기 대기 중</span>');
               return `
-                <div class="p-2.5 rounded-xl border ${isMine ? 'border-sky-500/60 bg-sky-950/30' : 'border-slate-800 bg-slate-900/70'} text-center">
+                <div class="p-2 rounded-xl border ${isMine ? 'border-sky-500/60 bg-sky-950/30' : 'border-slate-800 bg-slate-900/70'} text-center">
                   <div class="flex items-center justify-between text-xs font-bold px-2">
                     <span class="${m.a === 'player' ? 'text-sky-300' : 'text-slate-200'}">${ta.name}</span>
                     <span class="text-slate-500">vs</span>
                     <span class="${m.b === 'player' ? 'text-sky-300' : 'text-slate-200'}">${tb.name}</span>
                   </div>
-                  <div class="text-[11px] mt-1">${status}</div>
+                  <div class="text-[11px] mt-0.5">${status}</div>
                 </div>
               `;
             }).join('')}
-          </div>
+          </div>` : ''}
         </div>
       `, 'standings');
     },
@@ -928,16 +1068,30 @@
       this.toast('🤝 스폰서가 변경되었습니다.');
     },
 
-    // ==================== 이적 센터 & 동시 비밀 입찰 S급 경매 ====================
-    openTransfer(tab = 'fa') {
+    // ==================== 이적 센터 (정규 시즌: 트레이드/판매 전용, 스토브리그: FA/경매 오픈) ====================
+    openTransfer(tab = null) {
+      const isTW = this.isTransferWindow();
+      if (!tab) tab = isTW ? 'fa' : 'trade';
+      if (!isTW && (tab === 'fa' || tab === 'auction')) {
+        this.toast('🔒 FA 영입과 S급 경매는 스토브리그(이적 기간)에만 열립니다!');
+        tab = 'trade';
+      }
       this.transferTab = tab;
       const st = this.state;
-      if (tab === 'auction' && !this.auction) {
+      if (tab === 'auction' && isTW && !this.auction && st.auctionDoneSeason !== st.season) {
         this.initAuction();
       }
 
       const scoutCost = this.getScoutCost();
-      const faHtml = `
+      const lockedNotice = `
+        <div class="p-6 rounded-xl bg-slate-900/90 border border-slate-700 text-center space-y-2">
+          <div class="text-2xl">🔒</div>
+          <div class="text-sm font-extrabold text-amber-300">스토브리그(이적 기간) 전용 콘텐츠</div>
+          <p class="text-xs text-slate-400">정규 시즌 및 토너먼트 기간에는 <b>구단 간 트레이드</b>와 <b>선수 판매</b>만 가능합니다.<br/>시즌 종료 후 스토브리그가 열리면 FA 영입과 S급 경매에 참여할 수 있습니다.</p>
+        </div>
+      `;
+
+      const faHtml = !isTW ? lockedNotice : `
         <div class="space-y-2.5">
           ${st.faPool.map(p => {
             const pg = potGrade(p.pot);
@@ -962,7 +1116,6 @@
                   </div>
                 </div>
 
-                <!-- OVR 현재 -> 최대 잠재력 이중 막대 -->
                 <div class="mt-2">
                   <div class="flex items-center justify-between text-[11px] mb-1">
                     <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">${sc ? `→ 최대 ${p.pot} (+${gap})` : '→ 최대 ??? (스카우트 필요)'}</span></span>
@@ -974,7 +1127,6 @@
                   </div>
                 </div>
 
-                <!-- 3대 세부 스탯 -->
                 <div class="grid grid-cols-3 gap-1.5 mt-2 text-center">
                   <div class="bg-slate-950/70 rounded-lg py-1 px-1.5 border border-slate-800/80">
                     <div class="text-[10px] text-slate-400">⚔️ 피지컬</div>
@@ -990,7 +1142,6 @@
                   </div>
                 </div>
 
-                <!-- 특성 · 모스트 · 이적료 -->
                 <div class="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-slate-300">
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
@@ -1007,22 +1158,22 @@
 
       const tradeHtml = tab === 'trade' ? this.renderTradeBody() : '';
       const sellHtml = tab === 'sell' ? this.renderSellBody() : '';
-      const aucHtml = tab === 'auction' ? this.renderAuctionBody() : '';
+      const aucHtml = tab === 'auction' ? (isTW ? this.renderAuctionBody() : lockedNotice) : '';
       const bodyHtml = tab === 'fa' ? faHtml : (tab === 'trade' ? tradeHtml : (tab === 'sell' ? sellHtml : aucHtml));
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-base font-extrabold text-emerald-300">💼 이적 센터</h3>
+            <h3 class="text-base font-extrabold text-emerald-300">💼 이적 센터 ${isTW ? '<span class="text-[11px] text-amber-300">(스토브리그 오픈)</span>' : '<span class="text-[11px] text-slate-400">(시즌 중 · 트레이드 전용)</span>'}</h3>
             <p class="text-xs text-slate-400">보유 자금: <b class="text-emerald-400">${formatKRW(st.money)}</b> · 로스터 ${st.roster.length}명</p>
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
         <div class="px-4 pt-3 grid grid-cols-4 gap-1.5">
-          <button onclick="window.App.openTransfer('fa')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'fa' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">📋 FA</button>
+          <button onclick="window.App.openTransfer('fa')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'fa' ? 'bg-sky-600 text-white' : (isTW ? 'bg-slate-800 text-slate-300' : 'bg-slate-900 text-slate-500')}">${isTW ? '📋 FA' : '🔒 FA'}</button>
           <button onclick="window.App.openTransfer('trade')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'trade' ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-300'}">🤝 트레이드</button>
           <button onclick="window.App.openTransfer('sell')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'sell' ? 'bg-amber-600 text-white' : 'bg-slate-800 text-slate-300'}">💰 판매</button>
-          <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-slate-300'}">🔥 경매</button>
+          <button onclick="window.App.openTransfer('auction')" class="btn py-2 rounded-lg text-[11px] sm:text-xs font-extrabold whitespace-nowrap ${tab === 'auction' ? 'bg-rose-600 text-white' : (isTW ? 'bg-slate-800 text-slate-300' : 'bg-slate-900 text-slate-500')}">${isTW ? '🔥 경매' : '🔒 경매'}</button>
         </div>
         <div class="p-4 overflow-y-auto">${bodyHtml}</div>
       `, 'transfer:' + tab);
@@ -1170,23 +1321,20 @@
 
       return `
         <div class="space-y-3">
-          <!-- 상대 구단 선택 -->
           <div class="flex flex-wrap gap-1.5">
             ${st.aiTeams.map(t => `
               <button onclick="window.App.selectTradeTeam('${t.id}')"
-                class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold border whitespace-nowrap ${t.id === aiTeam.id ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-900 border-slate-800 text-slate-300'}">
+                class="btn px-2 py-1.5 rounded-lg text-[11px] font-bold border whitespace-nowrap ${t.id === aiTeam.id ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-900 border-slate-800 text-slate-300'}">
                 ${t.badge} ${t.name}
               </button>
             `).join('')}
           </div>
 
-          <!-- 상대 구단 니즈 배너 -->
           <div class="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-1">
             <span>🎯 <b>${aiTeam.name} 구단 니즈:</b> <b class="text-amber-300">${needs.weakPos}</b> 포지션 보강 필요 (현재 OVR ${needs.weakOvr})${needs.wantsYouth ? ' · 🌱 21세 이하 유망주 선호' : ''}</span>
             <span class="text-[11px] text-emerald-300 font-bold">맞춤 제안 시 성공률 UP!</span>
           </div>
 
-          <!-- 트레이드 제안 요약 & 현금 조절 -->
           <div class="p-3 rounded-xl bg-slate-900/90 border border-indigo-500/40 space-y-2.5">
             ${evalHtml}
             <div class="pt-2 border-t border-slate-800 space-y-1.5">
@@ -1205,7 +1353,6 @@
             </button>
           </div>
 
-          <!-- 양 팀 선수 선택 -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="space-y-1.5">
               <div class="text-xs font-extrabold text-sky-300">📤 보낼 선수 (BLUE STORM)</div>
@@ -1276,6 +1423,7 @@
     },
 
     signFA(id, fee) {
+      if (!this.isTransferWindow()) { this.toast('🔒 스토브리그에만 FA 영입이 가능합니다.'); return; }
       if (this.state.money < fee) { this.toast('자금이 부족합니다.'); return; }
       const idx = this.state.faPool.findIndex(p => p.id === id);
       if (idx < 0) return;
@@ -1326,7 +1474,7 @@
           contract: 2,
           scouted: false
         },
-        round: 1, // 1: 탐색전, 2: 눈치싸움, 3: 최종 결전
+        round: 1,
         basePrice,
         highBid: basePrice,
         leaderId: null,
@@ -1341,7 +1489,18 @@
 
     renderAuctionBody() {
       const a = this.auction;
-      if (!a) return '';
+      if (!a) {
+        if (this.state.auctionDoneSeason === this.state.season) {
+          return `
+            <div class="p-6 rounded-xl bg-slate-900/90 border border-slate-700 text-center space-y-2">
+              <div class="text-2xl">🔨</div>
+              <div class="text-sm font-extrabold text-amber-300">시즌 ${this.state.season} 스토브리그 S급 경매 마감</div>
+              <p class="text-xs text-slate-400">S급 비밀 입찰 경매는 스토브리그당 <b>1회 한정</b>으로 진행됩니다.<br/>다음 시즌 스토브리그에 새로운 S급 최대어가 등장합니다.</p>
+            </div>
+          `;
+        }
+        return '';
+      }
       const p = a.player;
       const roundNames = ['', '1차 (탐색전)', '2차 (눈치싸움)', '3차 (최종 결전)'];
       const isMyLead = a.leaderId === 'player';
@@ -1395,12 +1554,6 @@
               </div>
             </div>
 
-            <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-200">
-              <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
-              <span class="text-slate-500">|</span>
-              <span class="text-slate-300">모스트: ${(p.most || []).map(id => `<b class="text-white">${D.HERO_MAP[id] ? D.HERO_MAP[id].name : ''}</b>`).join(', ')}</span>
-            </div>
-
             <div class="pt-2 border-t border-amber-400/20 flex items-center justify-between text-xs">
               <span>현재 기준가: <b class="text-emerald-400 text-sm">${formatKRW(a.highBid)}</b></span>
               <span>선두: <b class="${isMyLead ? 'text-sky-300' : 'text-amber-300'}">${a.leaderName}</b></span>
@@ -1424,7 +1577,7 @@
               <div class="text-sm font-extrabold ${a.leaderId === 'player' ? 'text-emerald-400' : 'text-rose-400'}">
                 ${a.leaderId === 'player' ? `🎉 ${p.name} 낙찰 성공! (${formatKRW(a.highBid)})` : `😢 ${a.winnerName}에게 낙찰되었습니다. (${formatKRW(a.highBid)})`}
               </div>
-              <button onclick="window.App.resetAuction()" class="btn px-4 py-2 rounded-lg bg-sky-600 text-white text-xs font-extrabold">🔄 다음 S급 매물 탐색</button>
+              <div class="text-xs text-slate-400">이번 스토브리그 S급 경매(1회 한정)가 마감되었습니다. 다음 시즌 스토브리그에 새 매물이 등장합니다.</div>
             </div>
           ` : `
             <div class="space-y-2">
@@ -1455,6 +1608,7 @@
     fmt(v) { return formatKRW(Number(v)); },
 
     submitBlindBid(myBid) {
+      if (!this.isTransferWindow()) { this.toast('🔒 스토브리그에만 경매 입찰이 가능합니다.'); return; }
       const a = this.auction;
       if (!a || a.finished) return;
       if (myBid > 0 && myBid > this.state.money) {
@@ -1464,7 +1618,6 @@
       const base = a.highBid;
       const roundTitle = ['', '1차 탐색전', '2차 눈치싸움', '3차 최종 결전'][a.round];
 
-      // 동시 비밀 입찰: AI는 오직 현재 기준가(base)만 보고 판단 (플레이어 입력값 절대 참조 안함)
       const entries = [];
       const myEff = myBid > 0 ? myBid : (a.leaderId === 'player' ? a.highBid : 0);
       entries.push({ id: 'player', name: 'BLUE STORM (나)', bid: myEff, folded: myBid === 0 && a.leaderId !== 'player', isNew: myBid > 0 });
@@ -1483,7 +1636,6 @@
         entries.push({ id: ai.id, name: ai.badge + ' ' + ai.name, bid: aiBid, folded: false, isNew: true });
       });
 
-      // 동점 시 우리 구단 우선
       entries.sort((x, y) => (y.bid - x.bid) || (x.id === 'player' ? -1 : 1));
       a.lastReport = { roundTitle, rows: entries };
 
@@ -1498,16 +1650,17 @@
       if (a.round >= 3 || (a.leaderId === 'player' && activeAIs.length === 0)) {
         a.finished = true;
         a.winnerName = a.leaderName;
+        this.state.auctionDoneSeason = this.state.season;
         if (a.leaderId === 'player') {
           this.state.money -= a.highBid;
           a.player.sellLockUntil = this.getTotalWeek() + 3;
           this.state.roster.push(a.player);
-          this.save();
-          this.renderAll();
           this.toast(`🎉 S급 ${a.player.name} 낙찰 성공!`);
         } else {
           this.toast(`😢 ${a.winnerName}에게 낙찰되었습니다.`);
         }
+        this.save();
+        this.renderAll();
       } else {
         a.round++;
         a.sliderVal = a.highBid + 500;
@@ -1526,7 +1679,7 @@
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-base font-extrabold text-cyan-300">📖 영웅 도감 (20종)</h3>
+            <h3 class="text-base font-extrabold text-cyan-300">📖 영웅 도감 (${D.HEROES.length}종)</h3>
             <p class="text-xs text-slate-400">영웅 카드를 탭하면 스킬과 Lv.4/7/10 특성 트리를 확인할 수 있습니다.</p>
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
@@ -1615,8 +1768,7 @@
     startDraft() {
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
-      const map = D.MAPS[(this.state.week + this.state.season) % D.MAPS.length];
-      // 14단계: 4밴(B,R,B,R) + 10픽(B,R,R,B,B,R,R,B,B,R)
+      const map = D.MAPS[(this.state.week + this.state.season + (cur.mode === 'masters' ? 1 : 0)) % D.MAPS.length];
       const seq = [
         { team: 'blue', type: 'ban' }, { team: 'red', type: 'ban' },
         { team: 'blue', type: 'ban' }, { team: 'red', type: 'ban' },
@@ -1628,6 +1780,7 @@
       ];
       this.draft = {
         opponent: cur.opponent,
+        matchLabel: cur.label,
         map,
         seq,
         step: 0,
@@ -1657,10 +1810,11 @@
         <div class="card p-3 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
+              <div class="text-[11px] font-bold text-amber-300">${dr.matchLabel}</div>
               <div class="text-sm sm:text-base font-extrabold ${done ? 'text-emerald-400' : (curTurn.team === 'blue' ? 'text-sky-300' : 'text-rose-400')}">
                 ${done ? '✅ 밴픽 완료! 경기를 시작하세요' : `${curTurn.team === 'blue' ? 'BLUE STORM' : dr.opponent.name} ${curTurn.type === 'ban' ? '밴(BAN)' : '픽(PICK)'} (${dr.step + 1}/14)`}
               </div>
-              <div class="text-xs text-slate-400">상대: ${dr.opponent.name} · 전장: ${dr.map.icon} ${dr.map.name} · 분석실 Lv.${aLv}</div>
+              <div class="text-xs text-slate-400">상대: ${dr.opponent.badge || ''} ${dr.opponent.name} · 전장: ${dr.map.icon} ${dr.map.name} · 분석실 Lv.${aLv}</div>
             </div>
             <div class="flex gap-1.5">
               ${!done ? `<button onclick="window.App.autoCompleteDraft()" class="btn px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-extrabold whitespace-nowrap">⚡ 자동 밴픽</button>` : ''}
@@ -1668,7 +1822,6 @@
             </div>
           </div>
 
-          <!-- 양 팀 슬롯 -->
           <div class="grid grid-cols-2 gap-2">
             <div class="p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/40 space-y-1">
               <div class="flex justify-between text-[11px] font-bold">
@@ -1711,7 +1864,6 @@
               <button onclick="window.App.skipFromDraft()" class="btn py-3 rounded-xl bg-amber-600 text-white font-extrabold text-sm">⚡ 경기 스킵</button>
             </div>
           ` : `
-            <!-- 선택 확정 바 -->
             <div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-700 flex items-center justify-between gap-2">
               <div class="text-xs text-slate-300">
                 ${dr.selectedHero
@@ -1724,7 +1876,6 @@
               </button>
             </div>
 
-            <!-- 20종 영웅 선택 그리드 -->
             <div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
               ${D.HEROES.map(h => {
                 const isUsed = used.has(h.id);
@@ -1754,12 +1905,8 @@
     tapDraftHero(heroId) {
       const dr = this.draft;
       if (!dr || dr.step >= dr.seq.length) return;
-      if (dr.selectedHero === heroId) {
-        this.confirmDraftPick();
-      } else {
-        dr.selectedHero = heroId;
-        this.renderDraft();
-      }
+      if (dr.selectedHero === heroId) this.confirmDraftPick();
+      else { dr.selectedHero = heroId; this.renderDraft(); }
     },
 
     confirmDraftPick() {
@@ -1847,22 +1994,20 @@
     },
 
     quickSkipFromLobby() {
-      if (!this.getCurrentWeekMatch()) {
-        this.openSeasonSettlement();
-        return;
-      }
+      if (!this.getCurrentWeekMatch()) return;
       this.startDraft();
       this.autoCompleteDraft();
       this.skipFromDraft();
     },
 
-    // ==================== 경기 결과 & 주간 정산 ====================
+    // ==================== 경기 결과 처리 (정규 / 플레이오프 / 국제 마스터즈) ====================
     handleMatchComplete(res) {
-      const st = this.state;
       const cur = this.getCurrentWeekMatch();
-      const sp = SPONSORS.find(x => x.id === st.sponsorId) || SPONSORS[0];
+      if (!cur) return;
+      if (cur.mode === 'playoff') { this.handlePlayoffMatch(res, cur); return; }
+      if (cur.mode === 'masters') { this.handleMastersMatch(res, cur); return; }
 
-      // 내 경기 기록
+      const st = this.state;
       if (res.win) {
         st.wins++;
         cur.myMatch.winner = 'player';
@@ -1875,7 +2020,6 @@
         if (opp) opp.wins++;
       }
 
-      // 타 구단 2경기 자동 시뮬레이션
       const otherLogs = [];
       cur.weekMatches.forEach(m => {
         if (m === cur.myMatch) return;
@@ -1891,16 +2035,13 @@
         otherLogs.push(`${winTeam.name} 승 vs ${loseTeam.name}`);
       });
 
-      // MVP 선계산 (보너스 반영용)
       const mvp = [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0];
       const hasBlueMvp = mvp && mvp.team === 'blue';
 
-      // 주간 수입/지출 정산 (스폰서 + 중계권/입장권 + 굿즈/팬샵 + 연승/MVP/스타 보너스)
       const fin = this.calcWeeklyIncomeBreakdown(res.win, hasBlueMvp);
       const net = fin.net;
       st.money += net;
 
-      // 연승 & 팬덤 갱신
       if (res.win) {
         st.winStreak = (st.winStreak || 0) + 1;
         st.fanBase = clamp((st.fanBase || 100) + 12 + (st.winStreak >= 2 ? 5 : 0), 50, 500);
@@ -1909,7 +2050,6 @@
         st.fanBase = clamp((st.fanBase || 100) - 4, 50, 500);
       }
 
-      // 주간 훈련 성장 & 컨디션 변화
       const trainLv = st.facilities.train || 1;
       const loungeLv = st.facilities.lounge || 1;
       const growthLogs = [];
@@ -1933,7 +2073,7 @@
       });
 
       st.week++;
-      const seasonOver = st.week > 10;
+      const regularOver = st.week > REG_WEEKS;
       this.save();
       this.showScreen('lobby');
       this.renderAll();
@@ -1942,9 +2082,9 @@
         <div class="p-4 border-b border-slate-700 flex items-center justify-between">
           <div>
             <h3 class="text-lg font-extrabold ${res.win ? 'text-emerald-400' : 'text-rose-400'}">${res.win ? '🏆 VICTORY! 경기 승리' : '💔 DEFEAT... 경기 패배'}</h3>
-            <p class="text-xs text-slate-400">${res.map.icon} ${res.map.name} · 경기 시간 ${Math.floor(res.duration / 60)}분 ${res.duration % 60}초 · MVP: <b class="text-amber-300">${mvp.playerName} (${mvp.heroName})</b></p>
+            <p class="text-xs text-slate-400">${res.map.icon} ${res.map.name} · ${Math.floor(res.duration / 60)}분 ${res.duration % 60}초 · MVP: <b class="text-amber-300">${mvp.playerName} (${mvp.heroName})</b></p>
           </div>
-          <button onclick="window.App.afterMatchModal(${seasonOver})" class="btn px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-extrabold whitespace-nowrap shrink-0">${seasonOver ? '🏆 시즌 결산' : '확인'}</button>
+          <button onclick="window.App.afterRegularModal(${regularOver})" class="btn px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-extrabold whitespace-nowrap shrink-0">${regularOver ? '🏆 정규 결산' : '확인'}</button>
         </div>
         <div class="p-4 overflow-y-auto space-y-3 text-xs">
           <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
@@ -1960,36 +2100,25 @@
           ${growthLogs.length ? `<div class="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300">📈 주간 성장: <b>${growthLogs.join(', ')}</b></div>` : ''}
 
           <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
-            <div class="font-extrabold text-slate-300 mb-1">📰 타 구단 경기 결과</div>
+            <div class="font-extrabold text-slate-300 mb-1">📰 타 구단 경기 결과 (4경기)</div>
             ${otherLogs.map(l => `<div class="text-slate-400">• ${l}</div>`).join('')}
-          </div>
-
-          <div class="space-y-1">
-            <div class="font-extrabold text-sky-300">BLUE STORM 기록</div>
-            ${res.units.filter(u => u.team === 'blue').map(u => `
-              <div class="flex items-center justify-between bg-slate-900/70 px-2.5 py-1.5 rounded-lg">
-                <div class="flex items-center gap-2">
-                  <img src="${window.SpriteEngine.getUrl(u.heroId)}" class="w-5 h-5 pixel-art" />
-                  <span class="font-bold text-white">${u.playerName}</span>
-                  <span class="text-slate-400">(${u.heroName})</span>
-                </div>
-                <span class="font-mono text-slate-300">${u.kills}/${u.deaths} · 딜 ${(u.dmg / 1000).toFixed(1)}k</span>
-              </div>
-            `).join('')}
           </div>
         </div>
       `, 'match_result');
     },
 
-    afterMatchModal(seasonOver) {
+    afterRegularModal(regularOver) {
       this.closeModal();
-      if (seasonOver) this.openSeasonSettlement();
+      if (regularOver) this.finishRegularSeason();
     },
 
-    // ==================== 시즌 종료 바로가기 & 재계약 협상 (확정 주급 반영) ====================
-    fastForwardToRenewal() {
+    fastForwardRegular() {
       const st = this.state;
-      while (st.week <= 10) {
+      if (st.phase !== 'regular') {
+        this.toast('정규 시즌 진행 중에만 사용할 수 있습니다.');
+        return;
+      }
+      while (st.week <= REG_WEEKS) {
         const cur = this.getCurrentWeekMatch();
         if (!cur) break;
         const myOvr = st.roster.slice(0, 5).reduce((a, p) => a + p.ovr, 0);
@@ -2006,53 +2135,276 @@
         });
         const fin = this.calcWeeklyIncomeBreakdown(win, win);
         st.money += fin.net;
-        if (win) {
-          st.winStreak = (st.winStreak || 0) + 1;
-          st.fanBase = clamp((st.fanBase || 100) + 10, 50, 500);
-        } else {
-          st.winStreak = 0;
-          st.fanBase = clamp((st.fanBase || 100) - 3, 50, 500);
-        }
         st.week++;
       }
       this.save();
       this.renderAll();
-      this.openSeasonSettlement();
+      this.finishRegularSeason();
     },
 
-    openSeasonSettlement() {
-      if (this.renewal && this.renewal.season === this.state.season) {
-        this.renderRenewalModal();
-        return;
-      }
+    // ==================== 정규 종료 -> 플레이오프(4강/결승) -> 국제 마스터즈 -> 스토브리그 ====================
+    finishRegularSeason() {
       const st = this.state;
       const standings = this.getStandings();
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
-      const prizes = [20000, 13500, 9000, 6000, 3500, 2000];
+      const prizes = [12000, 9000, 7000, 5500, 4000, 3200, 2600, 2000, 1500, 1000];
       const prize = prizes[myRank - 1] || 1000;
       if (st.prizePaidSeason !== st.season) {
         st.money += prize;
         st.prizePaidSeason = st.season;
       }
 
-      // 계약 만료 선수 추출 (contract <= 1)
-      const expiring = st.roster.filter(p => p.contract <= 1).map(p => {
-        const baseReq = Math.max(120, Math.round((calcMarketSalary(p.ovr, p.pot) * (0.95 + Math.random() * 0.2)) / 5) * 5);
-        return {
-          playerId: p.id,
-          oldSalary: p.salary,
-          baseReq,
-          years: 1,
-          cutTries: 0,
-          status: 'pending', // pending, signed, released
-          dealType: null,
-          finalSalary: null
-        };
-      });
+      const top4 = standings.slice(0, 4).map(t => t.id);
+      const inPO = top4.includes('player');
+      st.playoff = {
+        seeds: top4,
+        semis: [
+          { a: top4[0], b: top4[3], winner: null },
+          { a: top4[1], b: top4[2], winner: null }
+        ],
+        final: null,
+        stage: 'semi',
+        champion: null,
+        finished: false,
+        regRank: myRank
+      };
 
-      this.renewal = { season: st.season, standings, myRank, prize, items: expiring };
+      if (inPO) {
+        st.phase = 'playoff';
+        this.save();
+        this.renderAll();
+        this.openModal(`
+          <div class="p-4 border-b border-slate-700">
+            <h3 class="text-base font-extrabold text-purple-300">🏆 정규 시즌 종료 · 플레이오프 진출!</h3>
+            <p class="text-xs text-slate-400">정규 ${myRank}위 (${st.wins}승 ${st.losses}패) · 순위 상금 <b class="text-emerald-400">+${formatKRW(prize)}</b> 지급</p>
+          </div>
+          <div class="p-4 space-y-3 text-xs">
+            <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-1.5">
+              <div class="font-extrabold text-amber-300">⚔️ 플레이오프 4강 대진표</div>
+              <div>• 4강 1경기: <b>${this.getTeamById(top4[0]).name}</b> (1위) vs <b>${this.getTeamById(top4[3]).name}</b> (4위)</div>
+              <div>• 4강 2경기: <b>${this.getTeamById(top4[1]).name}</b> (2위) vs <b>${this.getTeamById(top4[2]).name}</b> (3위)</div>
+            </div>
+            <p class="text-slate-300">플레이오프에서 우승하면 <b>리그 우승 트로피(+1억 5,000만원)</b>와 함께 해외 최강 구단들이 참가하는 <b>🌍 국제 마스터즈전</b>에 진출합니다!</p>
+            <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-purple-600 text-white font-extrabold text-sm">⚔️ 플레이오프 준비하기</button>
+          </div>
+        `, 'po_intro');
+      } else {
+        // 4위 밖 -> 플레이오프 자동 시뮬레이션 후 스토브리그 진입
+        const simMatch = (aId, bId) => {
+          const ta = this.getTeamById(aId), tb = this.getTeamById(bId);
+          return (ta.avgOvr + rand(-5, 5) >= tb.avgOvr) ? aId : bId;
+        };
+        st.playoff.semis[0].winner = simMatch(top4[0], top4[3]);
+        st.playoff.semis[1].winner = simMatch(top4[1], top4[2]);
+        st.playoff.champion = simMatch(st.playoff.semis[0].winner, st.playoff.semis[1].winner);
+        st.playoff.finished = true;
+        this.recordSeasonHistory(myRank, '플레이오프 탈락');
+        this.enterTransferWindow(`정규 ${myRank}위 (상금 +${formatKRW(prize)}) · 리그 우승: ${this.getTeamById(st.playoff.champion).name}`);
+      }
+    },
+
+    handlePlayoffMatch(res, cur) {
+      const st = this.state;
+      const po = st.playoff;
+      this.showScreen('lobby');
+
+      if (cur.stage === 'semi') {
+        cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
+        // 반대편 4강 시뮬레이션
+        const other = po.semis.find(m => m !== cur.myMatch);
+        const ta = this.getTeamById(other.a), tb = this.getTeamById(other.b);
+        other.winner = (ta.avgOvr + rand(-5, 5) >= tb.avgOvr) ? other.a : other.b;
+
+        if (res.win) {
+          po.stage = 'final';
+          po.final = { a: 'player', b: other.winner, winner: null };
+          this.save();
+          this.renderAll();
+          this.openModal(`
+            <div class="p-4 border-b border-slate-700"><h3 class="text-base font-extrabold text-emerald-400">🎉 플레이오프 4강 승리! 결승 진출!</h3></div>
+            <div class="p-4 space-y-3 text-xs">
+              <p class="text-slate-200">${cur.opponent.name}을(를) 꺾고 결승에 진출했습니다!</p>
+              <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40 font-extrabold text-amber-300 text-center">
+                🏆 결승전: BLUE STORM vs ${this.getTeamById(other.winner).name}
+              </div>
+              <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-purple-600 text-white font-extrabold text-sm">결승전 준비하기</button>
+            </div>
+          `, 'po_semi_win');
+        } else {
+          po.finished = true;
+          this.recordSeasonHistory(po.regRank, '플레이오프 4강');
+          this.enterTransferWindow(`플레이오프 4강에서 ${cur.opponent.name}에 패배했습니다. 스토브리그에서 전력을 보강하세요!`);
+        }
+        return;
+      }
+
+      if (cur.stage === 'final') {
+        po.final.winner = res.win ? 'player' : cur.opponent.id;
+        po.champion = po.final.winner;
+        po.finished = true;
+
+        if (res.win) {
+          st.money += 15000;
+          st.trophies.league = (st.trophies.league || 0) + 1;
+          st.fanBase = clamp((st.fanBase || 100) + 35, 50, 500);
+          this.startMastersTournament();
+        } else {
+          st.money += 7000;
+          this.recordSeasonHistory(po.regRank, '플레이오프 준우승');
+          this.enterTransferWindow(`플레이오프 준우승! (+7,000만원 지급) 아쉽게 마스터즈 진출에 실패했습니다.`);
+        }
+      }
+    },
+
+    startMastersTournament() {
+      const st = this.state;
+      const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
+      const intlTeams = D.MASTERS_TEAMS.map(t => ({
+        id: t.id, name: t.name, region: t.region, badge: t.badge, style: t.region, budget: 30000,
+        roster: D.POSITIONS.map(pos => createPlayer(namePool, pos, t.baseOvr - 2, t.baseOvr + 3, 20, 25, 2))
+      }));
+      const shuffled = [...intlTeams].sort(() => Math.random() - 0.5);
+      st.masters = {
+        intlTeams,
+        semis: [
+          { a: 'player', b: shuffled[0].id, winner: null },
+          { a: shuffled[1].id, b: shuffled[2].id, winner: null }
+        ],
+        final: null,
+        stage: 'semi',
+        champion: null,
+        finished: false
+      };
+      st.phase = 'masters';
       this.save();
-      this.renderHeader();
+      this.renderAll();
+
+      this.openModal(`
+        <div class="p-4 border-b border-amber-500/40 bg-gradient-to-r from-amber-950/60 to-purple-950/60">
+          <h3 class="text-lg font-extrabold text-amber-300">🏆 리그 우승! 🌍 국제 마스터즈전 진출!</h3>
+          <p class="text-xs text-emerald-300 mt-0.5">리그 우승 상금 +1억 5,000만원 지급 · 팬덤 +35</p>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <p class="text-slate-200">국내 리그를 제패했습니다! 이제 세계 최강 해외 챔피언들과 <b>🌍 국제 마스터즈전</b> 우승컵을 놓고 격돌합니다.</p>
+          <div class="p-3 rounded-xl bg-slate-900 border border-amber-500/40 space-y-1.5">
+            <div class="font-extrabold text-amber-300">🌍 국제 마스터즈 4강 대진표</div>
+            <div>• 4강 1경기: <b class="text-sky-300">⚡ BLUE STORM</b> vs <b>${shuffled[0].badge} ${shuffled[0].name}</b> (${shuffled[0].region})</div>
+            <div>• 4강 2경기: <b>${shuffled[1].badge} ${shuffled[1].name}</b> (${shuffled[1].region}) vs <b>${shuffled[2].badge} ${shuffled[2].name}</b> (${shuffled[2].region})</div>
+          </div>
+          <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 text-white font-extrabold text-sm">🌍 국제 마스터즈전 출전!</button>
+        </div>
+      `, 'masters_intro');
+    },
+
+    handleMastersMatch(res, cur) {
+      const st = this.state;
+      const ms = st.masters;
+      const regRank = st.playoff ? st.playoff.regRank : 1;
+      this.showScreen('lobby');
+
+      if (cur.stage === 'semi') {
+        cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
+        const other = ms.semis.find(m => m !== cur.myMatch);
+        const ta = this.getTeamById(other.a), tb = this.getTeamById(other.b);
+        other.winner = (ta.avgOvr + rand(-5, 5) >= tb.avgOvr) ? other.a : other.b;
+
+        if (res.win) {
+          ms.stage = 'final';
+          ms.final = { a: 'player', b: other.winner, winner: null };
+          this.save();
+          this.renderAll();
+          this.openModal(`
+            <div class="p-4 border-b border-amber-500/40"><h3 class="text-base font-extrabold text-amber-300">🌍 국제 마스터즈 4강 승리! 결승 진출!</h3></div>
+            <div class="p-4 space-y-3 text-xs">
+              <p class="text-slate-200">${cur.opponent.badge} ${cur.opponent.name}을(를) 제압하고 세계 결승 무대에 올랐습니다!</p>
+              <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-400/50 font-extrabold text-amber-300 text-center">
+                🌍 마스터즈 결승전: BLUE STORM vs ${this.getTeamById(other.winner).badge} ${this.getTeamById(other.winner).name}
+              </div>
+              <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-sm">결승전 준비하기</button>
+            </div>
+          `, 'ms_semi_win');
+        } else {
+          ms.finished = true;
+          st.money += 8000;
+          this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 4강');
+          this.enterTransferWindow(`국제 마스터즈 4강 진출 상금 +8,000만원 지급! 스토브리그 이적 기간이 열립니다.`);
+        }
+        return;
+      }
+
+      if (cur.stage === 'final') {
+        ms.final.winner = res.win ? 'player' : cur.opponent.id;
+        ms.champion = ms.final.winner;
+        ms.finished = true;
+        if (res.win) {
+          st.money += 30000;
+          st.trophies.masters = (st.trophies.masters || 0) + 1;
+          st.fanBase = clamp((st.fanBase || 100) + 60, 50, 500);
+          this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 우승!');
+          this.enterTransferWindow(`🎉 세계 제패! 🌍 국제 마스터즈 우승 상금 +3억원 & 트로피 획득! 이제 스토브리그 이적 기간이 열립니다.`);
+        } else {
+          st.money += 15000;
+          this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 준우승');
+          this.enterTransferWindow(`🌍 국제 마스터즈 준우승! (+1억 5,000만원 지급) 스토브리그에서 전력을 보강해 다시 도전하세요!`);
+        }
+      }
+    },
+
+    recordSeasonHistory(rank, result) {
+      const st = this.state;
+      if (!st.trophies) st.trophies = { league: 0, masters: 0, history: [] };
+      st.trophies.history.push({ season: st.season, rank, record: `${st.wins}승 ${st.losses}패`, result });
+    },
+
+    enterTransferWindow(summaryMsg) {
+      const st = this.state;
+      st.phase = 'transfer';
+      // 스토브리그 진입 시 FA 풀 리프레시
+      const used = new Set([
+        ...st.roster.map(p => p.name),
+        ...st.aiTeams.flatMap(t => t.roster.map(p => p.name))
+      ]);
+      const namePool = D.PRO_NAMES.filter(n => !used.has(n)).sort(() => Math.random() - 0.5);
+      st.faPool = Array.from({ length: 10 }, (_, i) =>
+        createPlayer(namePool, D.POSITIONS[i % 5], 64, 80, 18, 26, 1)
+      );
+      this.auction = null;
+      this.renewal = null;
+      this.save();
+      this.renderAll();
+
+      this.openModal(`
+        <div class="p-4 border-b border-emerald-500/40 bg-emerald-950/30">
+          <h3 class="text-base font-extrabold text-emerald-300">💼 시즌 ${st.season} 스토브리그 (이적 기간) 오픈!</h3>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <div class="p-3 rounded-xl bg-slate-900 border border-amber-500/40 text-amber-200 font-bold">${summaryMsg}</div>
+          <p class="text-slate-300">지금부터 <b>FA 영입</b>과 <b>S급 비밀 입찰 경매</b>가 열립니다. 만료 선수 재계약까지 마치면 다음 시즌을 개막할 수 있습니다.</p>
+          <div class="grid grid-cols-2 gap-2">
+            <button onclick="window.App.closeModal(); window.App.openRenewalModal()" class="btn py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold">✍️ 만료 선수 재계약</button>
+            <button onclick="window.App.closeModal(); window.App.openTransfer('auction')" class="btn py-2.5 rounded-xl bg-rose-600 text-white font-extrabold">🔥 S급 경매장 이동</button>
+          </div>
+        </div>
+      `, 'tw_open');
+    },
+
+    // ==================== 스토브리그 만료 선수 재계약 ====================
+    openRenewalModal() {
+      const st = this.state;
+      if (!this.renewal || this.renewal.season !== st.season) {
+        const expiring = st.roster.filter(p => p.contract <= 1).map(p => {
+          const baseReq = Math.max(120, Math.round((calcMarketSalary(p.ovr, p.pot) * (0.95 + Math.random() * 0.2)) / 5) * 5);
+          return {
+            playerId: p.id, oldSalary: p.salary, baseReq, years: 1, cutTries: 0,
+            status: 'pending', dealType: null, finalSalary: null
+          };
+        });
+        this.renewal = { season: st.season, items: expiring };
+        if (expiring.length === 0) {
+          st.renewalDoneSeason = st.season;
+          this.save();
+        }
+      }
       this.renderRenewalModal();
     },
 
@@ -2065,113 +2417,69 @@
       const rn = this.renewal;
       if (!rn) return;
       const allDone = rn.items.every(i => i.status !== 'pending');
-      const medals = ['🥇', '🥈', '🥉'];
+      if (allDone && this.state.renewalDoneSeason !== this.state.season) {
+        this.state.renewalDoneSeason = this.state.season;
+        this.save();
+        this.renderLobby();
+      }
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-base font-extrabold text-amber-300">🏆 시즌 ${this.state.season} 결산 &amp; 재계약 협상</h3>
-            <p class="text-xs text-slate-400">최종 ${rn.myRank}위 상금 <b class="text-emerald-400">+${formatKRW(rn.prize)}</b> 지급 완료 · 보유 자금 <b class="text-emerald-300">${formatKRW(this.state.money)}</b></p>
+            <h3 class="text-base font-extrabold text-amber-300">✍️ 시즌 ${this.state.season} 만료 선수 재계약</h3>
+            <p class="text-xs text-slate-400">보유 자금 <b class="text-emerald-300">${formatKRW(this.state.money)}</b> · 협상 완료 후 스토브리그에서 FA/경매 진행 가능</p>
           </div>
+          <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold">✕ 닫기</button>
         </div>
-        <div class="p-4 overflow-y-auto space-y-4">
-          <!-- 최종 순위표 (모바일 줄바꿈 깨짐 방지) -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-            ${rn.standings.map((t, i) => `
-              <div class="flex items-center justify-between px-3 py-2 rounded-xl border text-xs ${t.id === 'player' ? 'bg-sky-950/60 border-sky-400 text-sky-200 font-extrabold' : 'bg-slate-900/80 border-slate-800 text-slate-300'}">
-                <span class="truncate">${medals[i] || (i + 1) + '위'} ${t.name}</span>
-                <span class="whitespace-nowrap shrink-0 ml-2 font-mono">${t.wins}승 ${t.losses}패</span>
-              </div>
-            `).join('')}
-          </div>
-
-          <!-- 만료 선수 재계약 -->
-          <div class="space-y-2.5">
-            <h4 class="text-xs font-extrabold text-amber-300">✍️ 계약 만료 선수 재계약 (${rn.items.length}명)</h4>
-            ${rn.items.length === 0 ? '<div class="text-xs text-slate-400 py-3 text-center">이번 시즌 만료 선수가 없습니다.</div>' : rn.items.map(item => {
-              const p = this.state.roster.find(x => x.id === item.playerId);
-              if (!p) return '';
-              const pg = potGrade(p.pot);
-              const market = calcMarketSalary(p.ovr, p.pot);
-              const displaySalary = item.status === 'signed' ? item.finalSalary : this.calcRenewalPrice(item, 1.0);
-              const diff = displaySalary - item.oldSalary;
-              const valBadge = displaySalary <= market * 0.95
-                ? '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">💎 가성비 우수</span>'
-                : (displaySalary <= market * 1.12
-                  ? '<span class="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-bold">⚖️ 적정 수준</span>'
-                  : '<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold">💸 다소 높음</span>');
-
-              const pHigh = this.calcRenewalPrice(item, 1.10);
-              const pAcc  = this.calcRenewalPrice(item, 1.00);
-              const pCut  = this.calcRenewalPrice(item, 0.85);
-
-              return `
-                <div class="p-3 rounded-xl bg-slate-900/85 border ${item.status === 'signed' ? 'border-emerald-500/60' : (item.status === 'released' ? 'border-rose-500/50 opacity-60' : 'border-slate-700')} space-y-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-extrabold">${p.pos}</span>
-                      <span class="font-extrabold text-sm text-white truncate">${p.name}</span>
-                      <span class="text-xs text-slate-400">${p.age}세</span>
-                      ${item.status === 'signed' ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold whitespace-nowrap">✅ ${item.dealType}</span>` : ''}
-                      ${item.status === 'released' ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-700 text-white font-bold whitespace-nowrap">방출됨</span>' : ''}
-                    </div>
-                    <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold whitespace-nowrap shrink-0">📋 상세</button>
+        <div class="p-4 overflow-y-auto space-y-2.5">
+          ${rn.items.length === 0 ? '<div class="text-xs text-emerald-300 py-4 text-center font-bold">이번 시즌 계약 만료 선수가 없습니다! 바로 FA/경매를 진행하거나 다음 시즌을 개막하세요.</div>' : rn.items.map(item => {
+            const p = this.state.roster.find(x => x.id === item.playerId);
+            if (!p) return '';
+            const pg = potGrade(p.pot);
+            const displaySalary = item.status === 'signed' ? item.finalSalary : this.calcRenewalPrice(item, 1.0);
+            const diff = displaySalary - item.oldSalary;
+            const pHigh = this.calcRenewalPrice(item, 1.10);
+            const pAcc  = this.calcRenewalPrice(item, 1.00);
+            const pCut  = this.calcRenewalPrice(item, 0.85);
+            return `
+              <div class="p-3 rounded-xl bg-slate-900/85 border ${item.status === 'signed' ? 'border-emerald-500/60' : (item.status === 'released' ? 'border-rose-500/50 opacity-60' : 'border-slate-700')} space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] font-extrabold">${p.pos}</span>
+                    <span class="font-extrabold text-sm text-white truncate">${p.name}</span>
+                    <span class="text-xs text-slate-400">${p.age}세 · OVR ${p.ovr} (${pg.g})</span>
+                    ${item.status === 'signed' ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-600 text-white font-bold">✅ ${item.dealType}</span>` : ''}
+                    ${item.status === 'released' ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-700 text-white font-bold">방출됨</span>' : ''}
                   </div>
-
-                  <!-- 능력치 요약 -->
-                  <div class="space-y-1.5">
-                    <div class="flex items-center justify-between text-xs">
-                      <span class="font-bold text-amber-300">OVR ${p.ovr} → 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})</span>
-                      <span class="text-[10px] px-1.5 py-0.5 rounded border ${pg.cls} font-bold">포텐 ${pg.g}</span>
-                    </div>
-                    <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative">
-                      <div class="absolute inset-y-0 left-0 bg-amber-400/35" style="width:${p.pot}%"></div>
-                      <div class="absolute inset-y-0 left-0 bg-emerald-400" style="width:${p.ovr}%"></div>
-                    </div>
-                    <div class="grid grid-cols-3 gap-1.5 text-center text-[11px]">
-                      <div class="bg-slate-950/70 rounded py-1">⚔️ 피지컬 <b class="text-rose-300">${p.mech}/${p.maxMech}</b></div>
-                      <div class="bg-slate-950/70 rounded py-1">🧠 판단력 <b class="text-sky-300">${p.macro}/${p.maxMacro}</b></div>
-                      <div class="bg-slate-950/70 rounded py-1">🤝 팀워크 <b class="text-emerald-300">${p.team}/${p.maxTeam}</b></div>
-                    </div>
-                  </div>
-
-                  <!-- 주급 비교 & 시장가 평가 -->
-                  <div class="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs space-y-1">
-                    <div class="flex flex-wrap items-center justify-between gap-1">
-                      <span>${item.status === 'signed' ? '확정 주급' : '요구 주급'}: ${formatKRW(item.oldSalary)} → <b class="${diff <= 0 ? 'text-emerald-400' : 'text-amber-300'}">${formatKRW(displaySalary)} (${diff >= 0 ? '+' : ''}${formatKRW(diff)})</b></span>
-                      ${valBadge}
-                    </div>
-                    <div class="text-[11px] text-slate-400">시즌 연봉(10주): <b class="text-slate-200">${formatKRW(displaySalary * 10)}</b> · ${item.years}시즌 총액 ${formatKRW(displaySalary * 10 * item.years)}</div>
-                  </div>
-
-                  ${item.status === 'pending' ? `
-                    <div class="flex flex-wrap gap-1.5 pt-1">
-                      <button onclick="window.App.setRenewalYears('${p.id}', 1)" class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold ${item.years === 1 ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">1시즌</button>
-                      <button onclick="window.App.setRenewalYears('${p.id}', 2)" class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold ${item.years === 2 ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">2시즌 (-8%)</button>
-                      <button onclick="window.App.negotiateRenewal('${p.id}', 'high')" class="btn px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">+10% 우대 (${formatKRW(pHigh)})</button>
-                      <button onclick="window.App.negotiateRenewal('${p.id}', 'accept')" class="btn px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold">수용 (${formatKRW(pAcc)})</button>
-                      <button onclick="window.App.negotiateRenewal('${p.id}', 'cut')" class="btn px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold">-15% 삭감 (${formatKRW(pCut)})</button>
-                      <button onclick="window.App.negotiateRenewal('${p.id}', 'release')" class="btn px-2.5 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-bold">방출</button>
-                    </div>
-                  ` : ''}
+                  <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn px-2 py-1 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold">📋 상세</button>
                 </div>
-              `;
-            }).join('')}
-          </div>
+                <div class="text-xs text-slate-300">
+                  ${item.status === 'signed' ? '확정 주급' : '요구 주급'}: ${formatKRW(item.oldSalary)} → <b class="${diff <= 0 ? 'text-emerald-400' : 'text-amber-300'}">${formatKRW(displaySalary)} (${diff >= 0 ? '+' : ''}${formatKRW(diff)})</b>
+                </div>
+                ${item.status === 'pending' ? `
+                  <div class="flex flex-wrap gap-1.5 pt-1">
+                    <button onclick="window.App.setRenewalYears('${p.id}', 1)" class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold ${item.years === 1 ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">1시즌</button>
+                    <button onclick="window.App.setRenewalYears('${p.id}', 2)" class="btn px-2.5 py-1.5 rounded-lg text-xs font-bold ${item.years === 2 ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300'}">2시즌 (-8%)</button>
+                    <button onclick="window.App.negotiateRenewal('${p.id}', 'high')" class="btn px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold">+10% 우대 (${formatKRW(pHigh)})</button>
+                    <button onclick="window.App.negotiateRenewal('${p.id}', 'accept')" class="btn px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-bold">수용 (${formatKRW(pAcc)})</button>
+                    <button onclick="window.App.negotiateRenewal('${p.id}', 'cut')" class="btn px-2.5 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold">-15% 삭감 (${formatKRW(pCut)})</button>
+                    <button onclick="window.App.negotiateRenewal('${p.id}', 'release')" class="btn px-2.5 py-1.5 rounded-lg bg-rose-700 text-white text-xs font-bold">방출</button>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
         </div>
         <div class="p-3 border-t border-slate-700 flex items-center justify-between gap-2 bg-slate-900/90">
-          <span class="text-xs text-slate-400">${allDone ? '모든 협상이 완료되었습니다!' : '만료 선수 협상을 모두 완료하세요.'}</span>
-          <button ${!allDone ? 'disabled' : ''} onclick="window.App.startNextSeason()" class="btn px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-sky-600 text-white text-xs font-extrabold whitespace-nowrap">🚀 시즌 ${this.state.season + 1} 개막</button>
+          <span class="text-xs text-slate-400">${allDone ? '재계약 완료! 로비에서 FA/경매 후 다음 시즌을 개막하세요.' : '만료 선수 협상을 모두 완료하세요.'}</span>
+          <button onclick="window.App.closeModal()" class="btn px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-extrabold">확인</button>
         </div>
       `, 'renewal:' + this.state.season);
     },
 
     setRenewalYears(playerId, years) {
       const item = this.renewal.items.find(i => i.playerId === playerId);
-      if (item && item.status === 'pending') {
-        item.years = years;
-        this.renderRenewalModal();
-      }
+      if (item && item.status === 'pending') { item.years = years; this.renderRenewalModal(); }
     },
 
     negotiateRenewal(playerId, action) {
@@ -2186,28 +2494,20 @@
       }
       if (action === 'high') {
         item.finalSalary = this.calcRenewalPrice(item, 1.10);
-        item.status = 'signed';
-        item.dealType = '💎 우대 타결 (+10%)';
-        p.salary = item.finalSalary;
-        p.contract = item.years;
-        p.cond = Math.min(100, p.cond + 8);
+        item.status = 'signed'; item.dealType = '💎 우대 타결 (+10%)';
+        p.salary = item.finalSalary; p.contract = item.years; p.cond = Math.min(100, p.cond + 8);
         this.toast(`💎 ${p.name} ${formatKRW(item.finalSalary)} 재계약 완료!`);
       } else if (action === 'accept') {
         item.finalSalary = this.calcRenewalPrice(item, 1.00);
-        item.status = 'signed';
-        item.dealType = '🤝 요구액 수용';
-        p.salary = item.finalSalary;
-        p.contract = item.years;
+        item.status = 'signed'; item.dealType = '🤝 요구액 수용';
+        p.salary = item.finalSalary; p.contract = item.years;
         this.toast(`🤝 ${p.name} ${formatKRW(item.finalSalary)} 재계약 완료!`);
       } else if (action === 'cut') {
         item.cutTries++;
-        const success = Math.random() < 0.62;
-        if (success) {
+        if (Math.random() < 0.62) {
           item.finalSalary = this.calcRenewalPrice(item, 0.85);
-          item.status = 'signed';
-          item.dealType = '✂️ 삭감 타결 (-15%)';
-          p.salary = item.finalSalary;
-          p.contract = item.years;
+          item.status = 'signed'; item.dealType = '✂️ 삭감 타결 (-15%)';
+          p.salary = item.finalSalary; p.contract = item.years;
           this.toast(`✂️ ${p.name} 삭감 성공! (${formatKRW(item.finalSalary)})`);
         } else if (item.cutTries >= 2) {
           item.status = 'released';
@@ -2222,33 +2522,28 @@
 
     startNextSeason() {
       const st = this.state;
-      const releasedIds = new Set(this.renewal.items.filter(i => i.status === 'released').map(i => i.playerId));
+      if (st.renewalDoneSeason !== st.season) {
+        this.openRenewalModal();
+        return;
+      }
+      const releasedIds = new Set((this.renewal ? this.renewal.items : []).filter(i => i.status === 'released').map(i => i.playerId));
       st.roster = st.roster.filter(p => !releasedIds.has(p.id));
-      // 계약 유지 선수 1시즌 차감 및 나이 +1
       st.roster.forEach(p => {
-        const wasRenewed = this.renewal.items.some(i => i.playerId === p.id && i.status === 'signed');
+        const wasRenewed = this.renewal && this.renewal.items.some(i => i.playerId === p.id && i.status === 'signed');
         if (!wasRenewed) p.contract = Math.max(1, p.contract - 1);
         p.age++;
         p.cond = 92;
       });
-      // 주전 5명 미만이면 신인 자동 콜업
+      const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
       while (st.roster.length < 5) {
-        const pos = D.POSITIONS[st.roster.length % 5];
-        const ovr = rand(60, 66);
-        st.roster.push({
-          id: 'rook_' + Math.random().toString(36).slice(2, 8),
-          name: pick(D.PRO_NAMES),
-          pos, age: 18,
-          mech: ovr, macro: ovr, team: ovr, ovr,
-          maxMech: ovr + 14, maxMacro: ovr + 14, maxTeam: ovr + 14, pot: ovr + 14,
-          trait: pick(D.TRAITS).name,
-          most: [D.HEROES[0].id, D.HEROES[1].id],
-          cond: 95, salary: 150, contract: 2, scouted: false
-        });
+        st.roster.push(createPlayer(namePool, D.POSITIONS[st.roster.length % 5], 60, 66, 18, 19, 2));
       }
 
       st.season++;
       st.week = 1;
+      st.phase = 'regular';
+      st.playoff = null;
+      st.masters = null;
       st.wins = 0;
       st.losses = 0;
       st.aiTeams.forEach(t => { t.wins = 0; t.losses = 0; });
@@ -2258,7 +2553,7 @@
       this.save();
       this.closeModal();
       this.renderAll();
-      this.toast(`🚀 시즌 ${st.season}이 개막했습니다!`);
+      this.toast(`🚀 시즌 ${st.season} 정규 리그가 개막했습니다! (FA/경매 마감)`);
     }
   };
 
