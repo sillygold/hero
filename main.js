@@ -1,4 +1,4 @@
-// main.js - v5.0 10팀 리그, 플레이오프, 국제 마스터즈전, 스토브리그(이적 기간 FA/경매 분리)
+// main.js - v5.5 선수 개인 기록(시즌/통산) & 시즌 어워드(MVP·최다킬·최고승률 영웅) 명예의 전당 통합
 (function () {
   const D = window.GAME_DATA;
   const SAVE_KEY = 'heroes_arena_manager_v2';
@@ -65,7 +65,8 @@
     const maxMacro = clamp(macro + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), macro, 99);
     const maxTeam = clamp(team + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), team, 99);
     const pot = Math.round((maxMech + maxMacro + maxTeam) / 3);
-    const heroIds = [...D.HEROES].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id);
+    const poolH = (typeof App !== 'undefined' && App.state && App.state.unlockedHeroes) ? D.HEROES.filter(h => App.state.unlockedHeroes.includes(h.id)) : D.HEROES.filter(h => (D.INITIAL_HERO_IDS || []).includes(h.id));
+    const heroIds = [...(poolH.length ? poolH : D.HEROES)].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id);
     return {
       id: 'p_' + Math.random().toString(36).slice(2, 9),
       name,
@@ -162,7 +163,18 @@
           parsed.schedule = this.buildSchedule(parsed.aiTeams);
           if (parsed.week > REG_WEEKS && parsed.phase === 'regular') parsed.week = REG_WEEKS;
         }
+        if (!Array.isArray(parsed.unlockedHeroes) || !parsed.unlockedHeroes.length) {
+          const baseSet = new Set(D.INITIAL_HERO_IDS || D.HEROES.slice(0, 16).map(h => h.id));
+          parsed.roster.forEach(p => (p.most || []).forEach(id => { if (D.HERO_MAP[id]) baseSet.add(id); }));
+          parsed.unlockedHeroes = [...baseSet];
+        }
+        if (!parsed.heroStats) parsed.heroStats = {};
+        if (!parsed.heroPatches) parsed.heroPatches = {};
+        if (!Array.isArray(parsed.patchNotes)) parsed.patchNotes = [];
+        if (!parsed.seasonPlayerStats) parsed.seasonPlayerStats = {};
+        if (!parsed.seasonHeroStats) parsed.seasonHeroStats = {};
         this.state = parsed;
+        this.applyHeroPatches();
         return true;
       } catch (e) {
         return false;
@@ -212,8 +224,15 @@
         schedule: this.buildSchedule(aiTeams),
         renewalDoneSeason: 0,
         auctionDoneSeason: 0,
-        prizePaidSeason: 0
+        prizePaidSeason: 0,
+        unlockedHeroes: [...(D.INITIAL_HERO_IDS || D.HEROES.slice(0, 16).map(h => h.id))],
+        heroStats: {},
+        heroPatches: {},
+        patchNotes: [],
+        seasonPlayerStats: {},
+        seasonHeroStats: {}
       };
+      this.applyHeroPatches();
       this.draft = null;
       this.auction = null;
       this.renewal = null;
@@ -222,6 +241,276 @@
       this.renderAll();
       this.toast('🎮 10개 구단 정규 시즌이 개막했습니다!');
     },
+
+    // ==================== 영웅 해금 풀 & 2시즌 주기 자동 패치노트 ====================
+    getUnlockedHeroes() {
+      const ids = (this.state && Array.isArray(this.state.unlockedHeroes) && this.state.unlockedHeroes.length)
+        ? this.state.unlockedHeroes
+        : (D.INITIAL_HERO_IDS || D.HEROES.slice(0, 16).map(h => h.id));
+      const set = new Set(ids);
+      return D.HEROES.filter(h => set.has(h.id));
+    },
+
+    applyHeroPatches() {
+      if (!D.BASE_HERO_STATS) return;
+      const patches = (this.state && this.state.heroPatches) ? this.state.heroPatches : {};
+      D.HEROES.forEach(h => {
+        const base = D.BASE_HERO_STATS[h.id];
+        if (!base) return;
+        const d = patches[h.id] || { hp: 0, atk: 0, aspd: 0 };
+        h.hp = Math.max(1200, Math.round(base.hp + (d.hp || 0)));
+        h.atk = Math.max(70, Math.round(base.atk + (d.atk || 0)));
+        h.aspd = Math.max(0.65, Number((base.aspd + (d.aspd || 0)).toFixed(2)));
+      });
+    },
+
+    recordHeroMatchStats(res) {
+      if (!res || !Array.isArray(res.units)) return;
+      const st = this.state;
+      if (!st.heroStats) st.heroStats = {};
+      if (!st.seasonHeroStats) st.seasonHeroStats = {};
+      if (!st.seasonPlayerStats) st.seasonPlayerStats = {};
+
+      const score = (u) => (u.kills || 0) * 2200 + (u.dmg || 0) + (u.heal || 0) * 0.7 - (u.deaths || 0) * 1200;
+      const mvp = [...res.units].sort((a, b) => score(b) - score(a))[0];
+
+      res.units.forEach(u => {
+        const hid = u.heroId || (D.HEROES.find(h => h.name === u.heroName) || {}).id;
+        const won = (u.team === 'blue' && res.win) || (u.team === 'red' && !res.win);
+        if (hid) {
+          if (!st.heroStats[hid]) st.heroStats[hid] = { picks: 0, wins: 0 };
+          st.heroStats[hid].picks++;
+          if (won) st.heroStats[hid].wins++;
+
+          if (!st.seasonHeroStats[hid]) st.seasonHeroStats[hid] = { picks: 0, wins: 0 };
+          st.seasonHeroStats[hid].picks++;
+          if (won) st.seasonHeroStats[hid].wins++;
+        }
+
+        // 우리 팀 선수 시즌 & 통산 개인 기록 집계
+        if (u.team === 'blue') {
+          const p = st.roster.find(x => x.name === u.playerName);
+          if (p) {
+            if (!p.career) p.career = { games: 0, wins: 0, kills: 0, deaths: 0, dmg: 0, heal: 0, mvp: 0 };
+            p.career.games++;
+            if (won) p.career.wins++;
+            p.career.kills += (u.kills || 0);
+            p.career.deaths += (u.deaths || 0);
+            p.career.dmg += Math.round(u.dmg || 0);
+            p.career.heal += Math.round(u.heal || 0);
+            if (mvp && u === mvp) p.career.mvp++;
+
+            if (!st.seasonPlayerStats[p.id]) {
+              st.seasonPlayerStats[p.id] = { name: p.name, pos: p.pos, games: 0, wins: 0, kills: 0, deaths: 0, dmg: 0, heal: 0, mvp: 0 };
+            }
+            const sp = st.seasonPlayerStats[p.id];
+            sp.name = p.name;
+            sp.pos = p.pos;
+            sp.games++;
+            if (won) sp.wins++;
+            sp.kills += (u.kills || 0);
+            sp.deaths += (u.deaths || 0);
+            sp.dmg += Math.round(u.dmg || 0);
+            sp.heal += Math.round(u.heal || 0);
+            if (mvp && u === mvp) sp.mvp++;
+          }
+        }
+      });
+    },
+
+    computeSeasonAwards() {
+      const st = this.state;
+      const pStats = Object.values(st.seasonPlayerStats || {}).filter(s => s.games > 0);
+      let mvpPlayer = null;
+      let killLeader = null;
+      if (pStats.length) {
+        mvpPlayer = [...pStats].sort((a, b) => (b.mvp - a.mvp) || ((b.kills * 2000 + b.dmg - b.deaths * 1000) - (a.kills * 2000 + a.dmg - a.deaths * 1000)))[0];
+        killLeader = [...pStats].sort((a, b) => (b.kills - a.kills) || (b.dmg - a.dmg))[0];
+      }
+      const hEntries = Object.entries(st.seasonHeroStats || {})
+        .map(([id, s]) => ({ id, name: D.HERO_MAP[id] ? D.HERO_MAP[id].name : id, picks: s.picks, wins: s.wins, wr: s.picks ? Math.round((s.wins / s.picks) * 100) : 0 }))
+        .filter(x => x.picks >= 2);
+      const bestHero = hEntries.length
+        ? [...hEntries].sort((a, b) => (b.wr - a.wr) || (b.picks - a.picks))[0]
+        : null;
+
+      return {
+        mvp: mvpPlayer ? `${mvpPlayer.name} (${mvpPlayer.pos} · MVP ${mvpPlayer.mvp}회 / ${mvpPlayer.kills}K)` : '기록 없음',
+        killer: killLeader ? `${killLeader.name} (${killLeader.kills}킬 · 총딜 ${killLeader.dmg.toLocaleString()})` : '기록 없음',
+        bestHero: bestHero ? `${bestHero.name} (승률 ${bestHero.wr}% · ${bestHero.wins}승/${bestHero.picks}전)` : '기록 없음'
+      };
+    },
+
+    runSeasonPatch() {
+      const st = this.state;
+      if (!st.unlockedHeroes) st.unlockedHeroes = [...D.INITIAL_HERO_IDS];
+      if (!st.heroPatches) st.heroPatches = {};
+      if (!st.patchNotes) st.patchNotes = [];
+
+      // 1) 미출시 영웅 중 1명 신규 출시
+      const locked = D.HEROES.filter(h => !st.unlockedHeroes.includes(h.id));
+      let newHeroId = null;
+      if (locked.length > 0) {
+        const nh = pick(locked);
+        st.unlockedHeroes.push(nh.id);
+        newHeroId = nh.id;
+      }
+
+      // 2) 최근 2시즌 승률 기반 밸런스 조정 (2~4명, 5명 미만)
+      const unlocked = this.getUnlockedHeroes().filter(h => h.id !== newHeroId);
+      const stats = st.heroStats || {};
+      const scored = unlocked.map(h => {
+        const s = stats[h.id] || { picks: 0, wins: 0 };
+        const wr = s.picks > 0 ? (s.wins / s.picks) : 0.5;
+        return { h, picks: s.picks, wins: s.wins, wr };
+      });
+
+      const byHigh = [...scored].sort((a, b) => (b.wr - a.wr) || (b.picks - a.picks) || (Math.random() - 0.5));
+      const byLow  = [...scored].sort((a, b) => (a.wr - b.wr) || (a.picks - b.picks) || (Math.random() - 0.5));
+
+      const targetCount = rand(2, 4); // 항상 5명 미만 (2~4명)
+      const nerfCount = Math.ceil(targetCount / 2);
+      const buffCount = targetCount - nerfCount;
+
+      const pickedIds = new Set();
+      const changes = [];
+
+      const applyDelta = (entry, type) => {
+        const h = entry.h;
+        if (!st.heroPatches[h.id]) st.heroPatches[h.id] = { hp: 0, atk: 0, aspd: 0 };
+        const statType = (h.role === 'TANK' || h.role === 'SUPPORT') ? 'hp' : pick(['atk', 'hp']);
+        const sign = type === 'buff' ? 1 : -1;
+        let before, after, label;
+        if (statType === 'hp') {
+          before = h.hp;
+          const delta = Math.max(60, Math.round((h.hp * rand(4, 7) / 100) / 10) * 10) * sign;
+          st.heroPatches[h.id].hp = (st.heroPatches[h.id].hp || 0) + delta;
+          after = Math.max(1200, before + delta);
+          label = '체력';
+        } else {
+          before = h.atk;
+          const delta = Math.max(6, Math.round(h.atk * rand(4, 7) / 100)) * sign;
+          st.heroPatches[h.id].atk = (st.heroPatches[h.id].atk || 0) + delta;
+          after = Math.max(70, before + delta);
+          label = '공격력';
+        }
+        const wrTxt = entry.picks > 0 ? `최근 승률 ${Math.round(entry.wr * 100)}% (${entry.picks}전)` : '메타 밸런스 점검';
+        changes.push({
+          heroId: h.id,
+          type,
+          stat: label,
+          before,
+          after,
+          reason: type === 'nerf' ? `${wrTxt} — 과도한 영향력 하향` : `${wrTxt} — 픽률·성적 개선 상향`
+        });
+      };
+
+      for (const e of byHigh) {
+        if (changes.length >= nerfCount) break;
+        if (pickedIds.has(e.h.id)) continue;
+        pickedIds.add(e.h.id);
+        applyDelta(e, 'nerf');
+      }
+      for (const e of byLow) {
+        if (changes.length >= nerfCount + buffCount) break;
+        if (pickedIds.has(e.h.id)) continue;
+        pickedIds.add(e.h.id);
+        applyDelta(e, 'buff');
+      }
+
+      this.applyHeroPatches();
+      st.heroStats = {};
+
+      const note = {
+        season: st.season,
+        version: `v${st.season}.0`,
+        newHeroId,
+        changes
+      };
+      st.patchNotes.push(note);
+      return note;
+    },
+
+    openPatchNotes(targetSeason = null) {
+      const notes = (this.state.patchNotes || []).slice().reverse();
+      const activeNote = targetSeason
+        ? notes.find(n => n.season === targetSeason) || notes[0]
+        : notes[0];
+      const unlockedCnt = this.getUnlockedHeroes().length;
+
+      this.openModal(`
+        <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-extrabold text-cyan-300">📰 시즌 밸런스 패치노트</h3>
+            <p class="text-xs text-slate-400">2시즌마다 신규 영웅 1명 출시 · 5명 미만 밸런스 조정 (해금 ${unlockedCnt}/${D.HEROES.length}종)</p>
+          </div>
+          <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
+        </div>
+        <div class="p-4 overflow-y-auto space-y-3">
+          ${!activeNote ? `
+            <div class="p-6 rounded-xl bg-slate-900/90 border border-slate-800 text-center space-y-2">
+              <div class="text-2xl">📋</div>
+              <div class="text-sm font-extrabold text-slate-200">아직 적용된 패치노트가 없습니다.</div>
+              <p class="text-xs text-slate-400">현재 <b>초기 영웅 ${unlockedCnt}명</b>으로 시즌이 진행 중입니다.<br/><b>시즌 3 개막 시</b> 첫 신규 영웅 출시와 밸런스 패치노트가 발표됩니다!</p>
+            </div>
+          ` : `
+            <div class="flex flex-wrap gap-1.5">
+              ${notes.map(n => `
+                <button onclick="window.App.openPatchNotes(${n.season})" class="btn px-2.5 py-1 rounded-lg text-xs font-bold border ${n.season === activeNote.season ? 'bg-cyan-600 border-cyan-400 text-white' : 'bg-slate-900 border-slate-700 text-slate-300'}">
+                  시즌 ${n.season} 패치
+                </button>
+              `).join('')}
+            </div>
+
+            ${activeNote.newHeroId && D.HERO_MAP[activeNote.newHeroId] ? (() => {
+              const nh = D.HERO_MAP[activeNote.newHeroId];
+              const r = D.ROLES[nh.role];
+              return `
+                <div class="p-3 rounded-xl bg-gradient-to-r from-indigo-950/70 to-cyan-950/50 border border-cyan-400/50 flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-3">
+                    <img src="${window.SpriteEngine.getUrl(nh.id)}" class="w-14 h-14 pixel-art rounded-xl bg-slate-900 p-1 border border-cyan-400/40" />
+                    <div>
+                      <div class="text-[11px] font-extrabold text-amber-300">✨ NEW 신규 영웅 정식 출시!</div>
+                      <div class="text-base font-extrabold text-white mt-0.5">${nh.name} <span class="text-[10px] px-1.5 py-0.5 rounded border ${r.bg}">${r.icon} ${r.name}</span></div>
+                      <div class="text-xs text-slate-300 mt-0.5">${nh.style} · ${nh.q.name} / ${nh.r.name}</div>
+                    </div>
+                  </div>
+                  <button onclick="window.App.openHeroDetail('${nh.id}')" class="btn px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-extrabold whitespace-nowrap shrink-0">상세 보기</button>
+                </div>
+              `;
+            })() : ''}
+
+            <div class="space-y-2">
+              <div class="text-xs font-extrabold text-amber-300">⚖️ 영웅 밸런스 조정 (${activeNote.changes.length}명)</div>
+              ${activeNote.changes.map(c => {
+                const h = D.HERO_MAP[c.heroId];
+                if (!h) return '';
+                const isBuff = c.type === 'buff';
+                return `
+                  <div class="p-2.5 rounded-xl bg-slate-900/85 border ${isBuff ? 'border-emerald-500/40' : 'border-rose-500/40'} flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <img src="${window.SpriteEngine.getUrl(h.id)}" class="w-10 h-10 pixel-art rounded-lg bg-slate-950 p-0.5 border border-slate-700 shrink-0" />
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="font-extrabold text-xs text-white">${h.name}</span>
+                          <span class="text-[10px] px-1.5 py-0.5 rounded font-extrabold ${isBuff ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'}">${isBuff ? '🔺 상향(BUFF)' : '🔻 하향(NERF)'}</span>
+                        </div>
+                        <div class="text-[11px] text-slate-400 truncate mt-0.5">${c.reason}</div>
+                      </div>
+                    </div>
+                    <div class="text-right shrink-0">
+                      <div class="text-[10px] text-slate-400">${c.stat}</div>
+                      <div class="text-xs font-mono font-extrabold ${isBuff ? 'text-emerald-300' : 'text-rose-300'}">${c.before} → ${c.after}</div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `, 'patch_notes');
+    },
+
 
     buildSchedule(aiTeams) {
       // 10개 팀(player + AI 9팀) 9주 싱글 라운드로빈 (매주 5경기)
@@ -727,6 +1016,7 @@
           <div class="flex items-center justify-between">
             <h2 class="text-sm font-extrabold text-sky-300">⭐ 주전 로스터 (5인)</h2>
             <div class="flex items-center gap-2">
+              <button onclick="window.App.openPatchNotes()" class="text-[11px] text-cyan-300 hover:underline font-bold">📰 패치노트</button>
               <button onclick="window.App.openHallOfFame()" class="text-[11px] text-amber-300 hover:underline font-bold">🏆 우승기록</button>
               <button onclick="window.App.newGame(true)" class="text-[11px] text-slate-400 hover:text-rose-400">🔄 새 게임</button>
             </div>
@@ -776,9 +1066,18 @@
           <div class="space-y-1.5">
             <div class="text-xs font-extrabold text-slate-300">📜 시즌별 기록</div>
             ${tr.history && tr.history.length ? tr.history.slice().reverse().map(h => `
-              <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs flex items-center justify-between">
-                <span class="font-bold text-white">시즌 ${h.season} · 정규 ${h.rank}위 (${h.record})</span>
-                <span class="text-amber-300 font-bold">${h.result}</span>
+              <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="font-bold text-white">시즌 ${h.season} · 정규 ${h.rank}위 (${h.record})</span>
+                  <span class="text-amber-300 font-bold">${h.result}</span>
+                </div>
+                ${h.awards ? `
+                  <div class="pt-1.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-1 text-[11px] text-slate-300">
+                    <div>👑 <span class="text-slate-400">MVP:</span> <b class="text-amber-300">${h.awards.mvp}</b></div>
+                    <div>⚔️ <span class="text-slate-400">최다킬:</span> <b class="text-rose-300">${h.awards.killer}</b></div>
+                    <div>🌟 <span class="text-slate-400">최고영웅:</span> <b class="text-cyan-300">${h.awards.bestHero}</b></div>
+                  </div>
+                ` : ''}
               </div>
             `).join('') : '<div class="text-xs text-slate-500 text-center py-4">아직 완료된 시즌 기록이 없습니다.</div>'}
           </div>
@@ -892,6 +1191,37 @@
               }).join('')}
             </div>
           </div>
+
+          ${(() => {
+            const c = p.career || { games: 0, wins: 0, kills: 0, deaths: 0, dmg: 0, heal: 0, mvp: 0 };
+            const sp = (this.state.seasonPlayerStats && this.state.seasonPlayerStats[p.id]) ? this.state.seasonPlayerStats[p.id] : { games: 0, wins: 0, kills: 0, deaths: 0, dmg: 0, heal: 0, mvp: 0 };
+            if (!this.isMyPlayer(p.id) && c.games === 0) return '';
+            const fmtRow = (title, s, colCls) => {
+              const wr = s.games ? Math.round((s.wins / s.games) * 100) : 0;
+              const avgDmg = s.games ? Math.round(s.dmg / s.games) : 0;
+              const kd = s.deaths ? (s.kills / s.deaths).toFixed(2) : (s.kills > 0 ? s.kills.toFixed(2) : '0.00');
+              return `
+                <div class="p-2 rounded-lg bg-slate-950/75 border border-slate-800/80 space-y-1">
+                  <div class="flex items-center justify-between text-[11px]">
+                    <span class="font-extrabold ${colCls}">${title}</span>
+                    <span class="text-slate-300">${s.games}전 ${s.wins}승 (${wr}%) · 👑MVP <b class="text-amber-300">${s.mvp}회</b></span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1 text-center text-[10px] text-slate-300">
+                    <div class="bg-slate-900 rounded py-1">⚔️ K/D <b class="text-rose-300">${s.kills}/${s.deaths}</b> (${kd})</div>
+                    <div class="bg-slate-900 rounded py-1">🔥 평균딜 <b class="text-sky-300">${avgDmg.toLocaleString()}</b></div>
+                    <div class="bg-slate-900 rounded py-1">💚 총힐 <b class="text-emerald-300">${s.heal.toLocaleString()}</b></div>
+                  </div>
+                </div>
+              `;
+            };
+            return `
+              <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2">
+                <div class="text-xs font-extrabold text-cyan-300">📈 선수 개인 기록 (시즌 / 통산)</div>
+                ${fmtRow(`시즌 ${this.state.season} 성적`, sp, 'text-sky-300')}
+                ${fmtRow('통산 커리어 기록', c, 'text-amber-300')}
+              </div>
+            `;
+          })()}
 
           <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             ${canSeePot
@@ -1468,7 +1798,7 @@
           name, pos, age: rand(19, 23),
           mech, macro, team, ovr, maxMech, maxMacro, maxTeam, pot,
           trait: pick(D.TRAITS).name,
-          most: [...D.HEROES].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id),
+          most: [...this.getUnlockedHeroes()].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id),
           cond: 95,
           salary: calcMarketSalary(ovr, pot),
           contract: 2,
@@ -1676,23 +2006,36 @@
 
     // ==================== 영웅 도감 & 상세 특성 ====================
     openCodex() {
+      const unlockedSet = new Set(this.getUnlockedHeroes().map(h => h.id));
+      const patches = this.state.heroPatches || {};
+      const sorted = [...D.HEROES].sort((a, b) => (unlockedSet.has(b.id) ? 1 : 0) - (unlockedSet.has(a.id) ? 1 : 0));
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
-            <h3 class="text-base font-extrabold text-cyan-300">📖 영웅 도감 (${D.HEROES.length}종)</h3>
-            <p class="text-xs text-slate-400">영웅 카드를 탭하면 스킬과 Lv.4/7/10 특성 트리를 확인할 수 있습니다.</p>
+            <h3 class="text-base font-extrabold text-cyan-300">📖 영웅 도감 (해금 ${unlockedSet.size}/${D.HEROES.length}종)</h3>
+            <p class="text-xs text-slate-400">2시즌마다 신규 영웅 1명 출시 · 카드를 탭하면 스킬/특성 확인</p>
           </div>
-          <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button onclick="window.App.openPatchNotes()" class="btn px-2.5 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold whitespace-nowrap">📰 패치노트</button>
+            <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap">✕ 닫기</button>
+          </div>
         </div>
         <div class="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-4 gap-2">
-          ${D.HEROES.map(h => {
+          ${sorted.map(h => {
             const r = D.ROLES[h.role];
+            const isUnlocked = unlockedSet.has(h.id);
+            const d = patches[h.id];
+            const netDelta = d ? ((d.hp || 0) / 20 + (d.atk || 0)) : 0;
+            const badge = netDelta > 0
+              ? '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-extrabold">🔺버프</span>'
+              : (netDelta < 0 ? '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-extrabold">🔻너프</span>' : '');
             return `
-              <button onclick="window.App.openHeroDetail('${h.id}')" class="btn p-2.5 rounded-xl bg-slate-900/85 hover:border-cyan-400 border border-slate-800 text-left flex flex-col items-center">
-                <img src="${window.SpriteEngine.getUrl(h.id)}" class="w-14 h-14 pixel-art" />
+              <button ${!isUnlocked ? 'disabled' : ''} onclick="window.App.openHeroDetail('${h.id}')" class="btn relative p-2.5 rounded-xl bg-slate-900/85 ${isUnlocked ? 'hover:border-cyan-400 border-slate-800' : 'opacity-45 border-slate-800/60'} border text-left flex flex-col items-center">
+                ${isUnlocked ? badge : '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-slate-800 text-slate-400 font-bold">🔒미출시</span>'}
+                <img src="${window.SpriteEngine.getUrl(h.id)}" class="w-14 h-14 pixel-art ${!isUnlocked ? 'grayscale' : ''}" />
                 <div class="font-extrabold text-xs text-white mt-1">${h.name}</div>
                 <span class="mt-1 text-[10px] px-1.5 py-0.5 rounded border ${r.bg} whitespace-nowrap">${r.icon} ${r.name}</span>
-                <span class="text-[10px] text-slate-400 mt-0.5">${h.style}</span>
+                <span class="text-[10px] text-slate-400 mt-0.5">${isUnlocked ? h.style : '추후 시즌 출시'}</span>
               </button>
             `;
           }).join('')}
@@ -1764,6 +2107,97 @@
       `, 'hero:' + h.id);
     },
 
+
+    // ==================== 밴픽 조합 시너지 분석 & 경기 상세 리포트 ====================
+    analyzeDraftComp(pickIds) {
+      const heroes = pickIds.map(id => D.HERO_MAP[id]).filter(Boolean);
+      const roleCnt = { TANK: 0, BRUISER: 0, ASSASSIN: 0, MARKSMAN: 0, SUPPORT: 0, MAGE: 0 };
+      const styleCnt = {};
+      heroes.forEach(h => {
+        roleCnt[h.role] = (roleCnt[h.role] || 0) + 1;
+        styleCnt[h.style] = (styleCnt[h.style] || 0) + 1;
+      });
+      const badges = [];
+      const hasFront = (roleCnt.TANK + roleCnt.BRUISER) >= 1;
+      const hasDealer = (roleCnt.MARKSMAN + roleCnt.MAGE + roleCnt.ASSASSIN) >= 2;
+      const hasSup = roleCnt.SUPPORT >= 1;
+      if (heroes.length >= 3) {
+        if (hasFront && hasDealer && hasSup) badges.push({ t: '⚖️ 황금 밸런스', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' });
+        else {
+          if (!hasFront) badges.push({ t: '⚠️ 앞라인 부족', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' });
+          if (!hasSup) badges.push({ t: '⚠️ 힐러 없음', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' });
+        }
+      }
+      Object.entries(styleCnt).forEach(([st, cnt]) => {
+        if (cnt >= 3) badges.push({ t: `🔥 ${st} 시너지 (${cnt})`, cls: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/50' });
+        else if (cnt === 2) badges.push({ t: `✦ ${st} (${cnt})`, cls: 'bg-slate-800 text-slate-300 border-slate-700' });
+      });
+      return { roleCnt, styleCnt, badges };
+    },
+
+    renderMatchStatsHtml(res) {
+      if (!res || !Array.isArray(res.units) || !res.units.length) return '';
+      const units = res.units;
+      const maxDmg = Math.max(1, ...units.map(u => u.dmg || 0));
+      const maxHeal = Math.max(1, ...units.map(u => u.heal || 0));
+      const score = (u) => (u.kills || 0) * 2200 + (u.dmg || 0) + (u.heal || 0) * 0.7 - (u.deaths || 0) * 1200;
+      const mvp = [...units].sort((a, b) => score(b) - score(a))[0];
+
+      const renderTeam = (teamKey, title, colorCls, barCls) => {
+        const list = units.filter(u => u.team === teamKey);
+        const totK = list.reduce((s, u) => s + (u.kills || 0), 0);
+        const totD = list.reduce((s, u) => s + (u.deaths || 0), 0);
+        const totDmg = list.reduce((s, u) => s + (u.dmg || 0), 0);
+        return `
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-[11px] font-extrabold ${colorCls}">
+              <span>${title}</span>
+              <span>${totK}킬 ${totD}데스 · 총 딜량 ${Math.round(totDmg).toLocaleString()}</span>
+            </div>
+            ${list.map(u => {
+              const hid = u.heroId || (D.HEROES.find(h => h.name === u.heroName) || {}).id;
+              const dmg = Math.round(u.dmg || 0);
+              const heal = Math.round(u.heal || 0);
+              const dmgPct = Math.max(3, Math.round((dmg / maxDmg) * 100));
+              const healPct = heal > 0 ? Math.max(3, Math.round((heal / maxHeal) * 100)) : 0;
+              const isMvp = mvp && u === mvp;
+              return `
+                <div class="p-2 rounded-lg bg-slate-950/75 border ${isMvp ? 'border-amber-400/60' : 'border-slate-800/80'} space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      ${hid ? `<img src="${window.SpriteEngine.getUrl(hid)}" class="w-6 h-6 pixel-art rounded bg-slate-900 shrink-0" />` : ''}
+                      <span class="font-bold text-white truncate">${u.playerName}</span>
+                      <span class="text-[10px] text-slate-400 truncate">(${u.heroName})</span>
+                      ${isMvp ? '<span class="text-[9px] px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/50 font-extrabold shrink-0">👑MVP</span>' : ''}
+                    </div>
+                    <span class="font-mono text-[11px] font-extrabold text-slate-200 shrink-0">${u.kills || 0} / ${u.deaths || 0}</span>
+                  </div>
+                  <div class="grid grid-cols-2 gap-2 text-[10px]">
+                    <div>
+                      <div class="flex justify-between text-slate-400 mb-0.5"><span>⚔️ 딜량</span><b class="text-rose-300 font-mono">${dmg.toLocaleString()}</b></div>
+                      <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full ${barCls}" style="width:${dmgPct}%"></div></div>
+                    </div>
+                    <div>
+                      <div class="flex justify-between text-slate-400 mb-0.5"><span>💚 힐량</span><b class="text-emerald-300 font-mono">${heal.toLocaleString()}</b></div>
+                      <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-emerald-400" style="width:${healPct}%"></div></div>
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      };
+
+      return `
+        <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+          <div class="font-extrabold text-cyan-300">📊 경기 상세 리포트 (딜량 · 힐량 · K/D)</div>
+          ${renderTeam('blue', '⚡ BLUE STORM', 'text-sky-300', 'bg-sky-400')}
+          ${renderTeam('red', '🔴 상대 구단', 'text-rose-300', 'bg-rose-400')}
+        </div>
+      `;
+    },
+
     // ==================== 수동 2밴 5픽 밴픽 ====================
     startDraft() {
       const cur = this.getCurrentWeekMatch();
@@ -1822,12 +2256,27 @@
             </div>
           </div>
 
+          ${(() => {
+            const blueSyn = this.analyzeDraftComp(dr.bluePicks);
+            const redSyn = this.analyzeDraftComp(dr.redPicks);
+            const oppMostIds = [...new Set(dr.opponent.roster.flatMap(p => p.most || []))].filter(id => D.HERO_MAP[id]);
+            return `
+          <div class="p-2 rounded-xl bg-slate-900/80 border border-indigo-500/30 text-[11px] flex flex-wrap items-center gap-1.5">
+            <span class="font-extrabold text-rose-300">🔍 상대 주요 모스트 (저격 밴 추천):</span>
+            ${oppMostIds.slice(0, 6).map(id => {
+              const h = D.HERO_MAP[id];
+              const isBanned = used.has(id);
+              return `<span class="px-1.5 py-0.5 rounded border ${isBanned ? 'bg-slate-800 text-slate-500 border-slate-700 line-through' : 'bg-rose-950/60 text-rose-200 border-rose-500/40 font-bold'}">${h.name}</span>`;
+            }).join('')}
+          </div>
+
           <div class="grid grid-cols-2 gap-2">
             <div class="p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/40 space-y-1">
               <div class="flex justify-between text-[11px] font-bold">
                 <span class="text-sky-300">BLUE STORM</span>
                 <span class="text-rose-300">BAN: ${dr.blueBans.map(id => D.HERO_MAP[id].name).join(', ') || '-'}</span>
               </div>
+              ${blueSyn.badges.length ? `<div class="flex flex-wrap gap-1 pb-0.5">${blueSyn.badges.map(b => `<span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${b.cls}">${b.t}</span>`).join('')}</div>` : ''}
               ${starters.map((p, i) => {
                 const hid = dr.bluePicks[i];
                 const h = hid ? D.HERO_MAP[hid] : null;
@@ -1845,18 +2294,25 @@
                 <span class="text-rose-300">${dr.opponent.name}</span>
                 <span class="text-rose-300">BAN: ${dr.redBans.map(id => D.HERO_MAP[id].name).join(', ') || '-'}</span>
               </div>
+              ${redSyn.badges.length ? `<div class="flex flex-wrap gap-1 pb-0.5">${redSyn.badges.map(b => `<span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${b.cls}">${b.t}</span>`).join('')}</div>` : ''}
               ${dr.opponent.roster.map((p, i) => {
                 const hid = dr.redPicks[i];
                 const h = hid ? D.HERO_MAP[hid] : null;
+                const mTxt = (p.most || []).map(id => D.HERO_MAP[id] ? D.HERO_MAP[id].name : '').filter(Boolean).join('/');
                 return `
-                  <div class="flex items-center justify-between text-xs bg-slate-900/80 rounded-lg px-2 py-1 border border-slate-800">
-                    <span class="truncate text-slate-400">${p.pos} ${p.name}</span>
-                    ${h ? `<span class="flex items-center gap-1 font-bold text-rose-300 shrink-0"><img src="${window.SpriteEngine.getUrl(h.id)}" class="w-5 h-5 pixel-art" />${h.name}</span>` : '<span class="text-slate-600">대기</span>'}
+                  <div class="flex items-center justify-between gap-1 text-xs bg-slate-900/80 rounded-lg px-2 py-1 border border-slate-800">
+                    <div class="min-w-0">
+                      <div class="truncate text-slate-300"><b>${p.pos}</b> ${p.name}</div>
+                      ${!h && mTxt ? `<div class="text-[9px] text-rose-300/80 truncate">모스트: ${mTxt}</div>` : ''}
+                    </div>
+                    ${h ? `<span class="flex items-center gap-1 font-bold text-rose-300 shrink-0"><img src="${window.SpriteEngine.getUrl(h.id)}" class="w-5 h-5 pixel-art" />${h.name}</span>` : '<span class="text-slate-600 shrink-0">대기</span>'}
                   </div>
                 `;
               }).join('')}
             </div>
           </div>
+            `;
+          })()}
 
           ${done ? `
             <div class="grid grid-cols-3 gap-2">
@@ -1877,15 +2333,16 @@
             </div>
 
             <div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
-              ${D.HEROES.map(h => {
+              ${this.getUnlockedHeroes().map(h => {
                 const isUsed = used.has(h.id);
                 const isSel = dr.selectedHero === h.id;
                 const isMost = curPlayer && curPlayer.most && curPlayer.most.includes(h.id);
+                const isOppMost = curTurn && curTurn.type === 'ban' && dr.opponent.roster.some(p => (p.most || []).includes(h.id));
                 const r = D.ROLES[h.role];
                 return `
                   <button ${isUsed || curTurn.team !== 'blue' ? 'disabled' : ''} onclick="window.App.tapDraftHero('${h.id}')"
                     class="btn relative p-2 rounded-xl border flex flex-col items-center text-center ${isSel ? 'bg-sky-900/70 border-amber-400 ring-1 ring-amber-400' : 'bg-slate-900/80 border-slate-800'} ${isUsed ? 'opacity-30' : ''}">
-                    ${isMost ? '<span class="absolute top-1 right-1 text-[9px] px-1 rounded bg-amber-500 text-slate-950 font-extrabold">⭐모스트</span>' : ''}
+                    ${isMost ? '<span class="absolute top-1 right-1 text-[9px] px-1 rounded bg-amber-500 text-slate-950 font-extrabold">⭐모스트</span>' : (isOppMost ? '<span class="absolute top-1 right-1 text-[9px] px-1 rounded bg-rose-600 text-white font-extrabold">🎯상대</span>' : '')}
                     <img src="${window.SpriteEngine.getUrl(h.id)}" class="w-10 h-10 pixel-art" />
                     <div class="text-[11px] font-bold text-white mt-0.5 truncate w-full">${h.name}</div>
                     <div class="text-[9px] text-slate-400">${r.icon}${r.name}</div>
@@ -1923,9 +2380,15 @@
     },
 
     pickAiHero(type, pickedIds, usedSet) {
-      const avail = D.HEROES.filter(h => !usedSet.has(h.id));
-      if (!avail.length) return D.HEROES[0].id;
-      if (type === 'ban') return pick(avail).id;
+      const unlocked = this.getUnlockedHeroes();
+      const avail = unlocked.filter(h => !usedSet.has(h.id));
+      if (!avail.length) return unlocked[0].id;
+      if (type === 'ban') {
+        const myMostIds = new Set(this.state.roster.slice(0, 5).flatMap(p => p.most || []));
+        const targetPool = avail.filter(h => myMostIds.has(h.id));
+        if (targetPool.length && Math.random() < 0.75) return pick(targetPool).id;
+        return pick(avail).id;
+      }
       const haveRoles = new Set(pickedIds.map(id => D.HERO_MAP[id].role));
       const wantRoles = ['TANK', 'SUPPORT', 'MARKSMAN', 'MAGE', 'BRUISER', 'ASSASSIN'];
       const need = wantRoles.find(r => !haveRoles.has(r));
@@ -2002,6 +2465,7 @@
 
     // ==================== 경기 결과 처리 (정규 / 플레이오프 / 국제 마스터즈) ====================
     handleMatchComplete(res) {
+      this.recordHeroMatchStats(res);
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
       if (cur.mode === 'playoff') { this.handlePlayoffMatch(res, cur); return; }
@@ -2096,6 +2560,8 @@
             <div class="flex justify-between"><span>선수단 주급 지출</span><b class="text-rose-400">-${formatKRW(fin.totalSalary)}</b></div>
             <div class="flex justify-between pt-1 border-t border-slate-800"><span>주간 순수익</span><b class="${net >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${net >= 0 ? '+' : ''}${formatKRW(net)}</b></div>
           </div>
+
+          ${this.renderMatchStatsHtml(res)}
 
           ${growthLogs.length ? `<div class="p-2.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 text-emerald-300">📈 주간 성장: <b>${growthLogs.join(', ')}</b></div>` : ''}
 
@@ -2207,6 +2673,8 @@
       const st = this.state;
       const po = st.playoff;
       this.showScreen('lobby');
+      const mvp = res && res.units ? [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0] : null;
+      const metaLine = `${cur.label} · BLUE STORM vs ${cur.opponent.badge || ''} ${cur.opponent.name} · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
 
       if (cur.stage === 'semi') {
         cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
@@ -2221,19 +2689,26 @@
           this.save();
           this.renderAll();
           this.openModal(`
-            <div class="p-4 border-b border-slate-700"><h3 class="text-base font-extrabold text-emerald-400">🎉 플레이오프 4강 승리! 결승 진출!</h3></div>
-            <div class="p-4 space-y-3 text-xs">
-              <p class="text-slate-200">${cur.opponent.name}을(를) 꺾고 결승에 진출했습니다!</p>
-              <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40 font-extrabold text-amber-300 text-center">
-                🏆 결승전: BLUE STORM vs ${this.getTeamById(other.winner).name}
+            <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-extrabold text-emerald-400">🎉 플레이오프 4강 승리! 결승 진출!</h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">${metaLine}</p>
               </div>
-              <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-purple-600 text-white font-extrabold text-sm">결승전 준비하기</button>
+              <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-extrabold shrink-0">결승 준비</button>
+            </div>
+            <div class="p-4 overflow-y-auto space-y-3 text-xs">
+              <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-1 text-center">
+                <div class="font-extrabold text-amber-300">🏆 플레이오프 결승전 대진 확정</div>
+                <div class="text-sm font-extrabold text-white">⚡ BLUE STORM vs ${this.getTeamById(other.winner).badge || ''} ${this.getTeamById(other.winner).name}</div>
+                <div class="text-[11px] text-slate-400">반대편 4강: ${ta.name} vs ${tb.name} → <b>${this.getTeamById(other.winner).name}</b> 승</div>
+              </div>
+              ${this.renderMatchStatsHtml(res)}
             </div>
           `, 'po_semi_win');
         } else {
           po.finished = true;
           this.recordSeasonHistory(po.regRank, '플레이오프 4강');
-          this.enterTransferWindow(`플레이오프 4강에서 ${cur.opponent.name}에 패배했습니다. 스토브리그에서 전력을 보강하세요!`);
+          this.enterTransferWindow(`플레이오프 4강에서 ${cur.opponent.name}에 패배했습니다. 스토브리그에서 전력을 보강하세요!`, res, metaLine);
         }
         return;
       }
@@ -2247,16 +2722,16 @@
           st.money += 15000;
           st.trophies.league = (st.trophies.league || 0) + 1;
           st.fanBase = clamp((st.fanBase || 100) + 35, 50, 500);
-          this.startMastersTournament();
+          this.startMastersTournament(res, metaLine);
         } else {
           st.money += 7000;
           this.recordSeasonHistory(po.regRank, '플레이오프 준우승');
-          this.enterTransferWindow(`플레이오프 준우승! (+7,000만원 지급) 아쉽게 마스터즈 진출에 실패했습니다.`);
+          this.enterTransferWindow(`플레이오프 결승에서 ${cur.opponent.name}에 패배 (준우승 · +7,000만원 지급).`, res, metaLine);
         }
       }
     },
 
-    startMastersTournament() {
+    startMastersTournament(lastRes = null, lastMeta = '') {
       const st = this.state;
       const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
       const intlTeams = D.MASTERS_TEAMS.map(t => ({
@@ -2284,13 +2759,15 @@
           <h3 class="text-lg font-extrabold text-amber-300">🏆 리그 우승! 🌍 국제 마스터즈전 진출!</h3>
           <p class="text-xs text-emerald-300 mt-0.5">리그 우승 상금 +1억 5,000만원 지급 · 팬덤 +35</p>
         </div>
-        <div class="p-4 space-y-3 text-xs">
+        <div class="p-4 overflow-y-auto space-y-3 text-xs">
+          ${lastMeta ? `<div class="text-[11px] text-slate-300">${lastMeta}</div>` : ''}
           <p class="text-slate-200">국내 리그를 제패했습니다! 이제 세계 최강 해외 챔피언들과 <b>🌍 국제 마스터즈전</b> 우승컵을 놓고 격돌합니다.</p>
           <div class="p-3 rounded-xl bg-slate-900 border border-amber-500/40 space-y-1.5">
             <div class="font-extrabold text-amber-300">🌍 국제 마스터즈 4강 대진표</div>
             <div>• 4강 1경기: <b class="text-sky-300">⚡ BLUE STORM</b> vs <b>${shuffled[0].badge} ${shuffled[0].name}</b> (${shuffled[0].region})</div>
             <div>• 4강 2경기: <b>${shuffled[1].badge} ${shuffled[1].name}</b> (${shuffled[1].region}) vs <b>${shuffled[2].badge} ${shuffled[2].name}</b> (${shuffled[2].region})</div>
           </div>
+          ${lastRes ? this.renderMatchStatsHtml(lastRes) : ''}
           <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 text-white font-extrabold text-sm">🌍 국제 마스터즈전 출전!</button>
         </div>
       `, 'masters_intro');
@@ -2301,6 +2778,8 @@
       const ms = st.masters;
       const regRank = st.playoff ? st.playoff.regRank : 1;
       this.showScreen('lobby');
+      const mvp = res && res.units ? [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0] : null;
+      const metaLine = `${cur.label} · BLUE STORM vs ${cur.opponent.badge || ''} ${cur.opponent.name} (${cur.opponent.region || 'INTL'}) · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
 
       if (cur.stage === 'semi') {
         cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
@@ -2314,20 +2793,27 @@
           this.save();
           this.renderAll();
           this.openModal(`
-            <div class="p-4 border-b border-amber-500/40"><h3 class="text-base font-extrabold text-amber-300">🌍 국제 마스터즈 4강 승리! 결승 진출!</h3></div>
-            <div class="p-4 space-y-3 text-xs">
-              <p class="text-slate-200">${cur.opponent.badge} ${cur.opponent.name}을(를) 제압하고 세계 결승 무대에 올랐습니다!</p>
-              <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-400/50 font-extrabold text-amber-300 text-center">
-                🌍 마스터즈 결승전: BLUE STORM vs ${this.getTeamById(other.winner).badge} ${this.getTeamById(other.winner).name}
+            <div class="p-4 border-b border-amber-500/40 flex items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-extrabold text-amber-300">🌍 국제 마스터즈 4강 승리! 결승 진출!</h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">${metaLine}</p>
               </div>
-              <button onclick="window.App.closeModal()" class="btn w-full py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-sm">결승전 준비하기</button>
+              <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-extrabold shrink-0">결승 준비</button>
+            </div>
+            <div class="p-4 overflow-y-auto space-y-3 text-xs">
+              <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-400/50 space-y-1 text-center">
+                <div class="font-extrabold text-amber-300">🌍 국제 마스터즈 결승전 대진 확정</div>
+                <div class="text-sm font-extrabold text-white">⚡ BLUE STORM vs ${this.getTeamById(other.winner).badge} ${this.getTeamById(other.winner).name}</div>
+                <div class="text-[11px] text-slate-400">반대편 4강: ${ta.badge} ${ta.name} vs ${tb.badge} ${tb.name} → <b>${this.getTeamById(other.winner).name}</b> 승</div>
+              </div>
+              ${this.renderMatchStatsHtml(res)}
             </div>
           `, 'ms_semi_win');
         } else {
           ms.finished = true;
           st.money += 8000;
           this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 4강');
-          this.enterTransferWindow(`국제 마스터즈 4강 진출 상금 +8,000만원 지급! 스토브리그 이적 기간이 열립니다.`);
+          this.enterTransferWindow(`국제 마스터즈 4강에서 ${cur.opponent.badge} ${cur.opponent.name}에 패배 (상금 +8,000만원 지급).`, res, metaLine);
         }
         return;
       }
@@ -2341,11 +2827,11 @@
           st.trophies.masters = (st.trophies.masters || 0) + 1;
           st.fanBase = clamp((st.fanBase || 100) + 60, 50, 500);
           this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 우승!');
-          this.enterTransferWindow(`🎉 세계 제패! 🌍 국제 마스터즈 우승 상금 +3억원 & 트로피 획득! 이제 스토브리그 이적 기간이 열립니다.`);
+          this.enterTransferWindow(`🎉 세계 제패! ${cur.opponent.badge} ${cur.opponent.name}을(를) 꺾고 🌍 국제 마스터즈 우승! (+3억원 & 트로피 획득)`, res, metaLine);
         } else {
           st.money += 15000;
           this.recordSeasonHistory(regRank, '🏆 리그 우승 · 🌍 마스터즈 준우승');
-          this.enterTransferWindow(`🌍 국제 마스터즈 준우승! (+1억 5,000만원 지급) 스토브리그에서 전력을 보강해 다시 도전하세요!`);
+          this.enterTransferWindow(`🌍 국제 마스터즈 결승에서 ${cur.opponent.badge} ${cur.opponent.name}에 패배 (준우승 · +1억 5,000만원 지급).`, res, metaLine);
         }
       }
     },
@@ -2353,10 +2839,11 @@
     recordSeasonHistory(rank, result) {
       const st = this.state;
       if (!st.trophies) st.trophies = { league: 0, masters: 0, history: [] };
-      st.trophies.history.push({ season: st.season, rank, record: `${st.wins}승 ${st.losses}패`, result });
+      const awards = this.computeSeasonAwards();
+      st.trophies.history.push({ season: st.season, rank, record: `${st.wins}승 ${st.losses}패`, result, awards });
     },
 
-    enterTransferWindow(summaryMsg) {
+    enterTransferWindow(summaryMsg, lastRes = null, lastMeta = '') {
       const st = this.state;
       st.phase = 'transfer';
       // 스토브리그 진입 시 FA 풀 리프레시
@@ -2377,8 +2864,21 @@
         <div class="p-4 border-b border-emerald-500/40 bg-emerald-950/30">
           <h3 class="text-base font-extrabold text-emerald-300">💼 시즌 ${st.season} 스토브리그 (이적 기간) 오픈!</h3>
         </div>
-        <div class="p-4 space-y-3 text-xs">
+        <div class="p-4 overflow-y-auto space-y-3 text-xs">
           <div class="p-3 rounded-xl bg-slate-900 border border-amber-500/40 text-amber-200 font-bold">${summaryMsg}</div>
+          ${(() => {
+            const aw = this.computeSeasonAwards();
+            return `
+              <div class="p-3 rounded-xl bg-indigo-950/40 border border-indigo-400/40 space-y-1">
+                <div class="font-extrabold text-amber-300">🏅 시즌 ${st.season} 어워드</div>
+                <div class="text-slate-200">👑 <b>시즌 MVP:</b> <span class="text-amber-300">${aw.mvp}</span></div>
+                <div class="text-slate-200">⚔️ <b>최다 킬:</b> <span class="text-rose-300">${aw.killer}</span></div>
+                <div class="text-slate-200">🌟 <b>최고 승률 영웅:</b> <span class="text-cyan-300">${aw.bestHero}</span></div>
+              </div>
+            `;
+          })()}
+          ${lastMeta ? `<div class="text-[11px] text-slate-400">${lastMeta}</div>` : ''}
+          ${lastRes ? this.renderMatchStatsHtml(lastRes) : ''}
           <p class="text-slate-300">지금부터 <b>FA 영입</b>과 <b>S급 비밀 입찰 경매</b>가 열립니다. 만료 선수 재계약까지 마치면 다음 시즌을 개막할 수 있습니다.</p>
           <div class="grid grid-cols-2 gap-2">
             <button onclick="window.App.closeModal(); window.App.openRenewalModal()" class="btn py-2.5 rounded-xl bg-amber-500 text-slate-950 font-extrabold">✍️ 만료 선수 재계약</button>
@@ -2546,14 +3046,25 @@
       st.masters = null;
       st.wins = 0;
       st.losses = 0;
+      st.seasonPlayerStats = {};
+      st.seasonHeroStats = {};
       st.aiTeams.forEach(t => { t.wins = 0; t.losses = 0; });
       st.schedule = this.buildSchedule(st.aiTeams);
       this.renewal = null;
       this.auction = null;
+      let patchNote = null;
+      if (st.season >= 3 && st.season % 2 === 1) {
+        patchNote = this.runSeasonPatch();
+      }
       this.save();
       this.closeModal();
       this.renderAll();
-      this.toast(`🚀 시즌 ${st.season} 정규 리그가 개막했습니다! (FA/경매 마감)`);
+      if (patchNote) {
+        this.openPatchNotes(patchNote.season);
+        this.toast(`📰 시즌 ${st.season} 패치노트 발표! 신규 영웅 & 밸런스 조정 적용`);
+      } else {
+        this.toast(`🚀 시즌 ${st.season} 정규 리그가 개막했습니다! (FA/경매 마감)`);
+      }
     }
   };
 

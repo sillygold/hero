@@ -389,6 +389,8 @@
         camps: makeCamps(),
         projectiles: [],
         effects: [],
+        shakeTimer: 0,
+        ultBanner: null,
         skeletons: [],
         boss: null,
         obj: {
@@ -472,19 +474,27 @@
       const el = document.getElementById('screen-battle');
       el.innerHTML = `
         <div class="card p-2.5 sm:p-3 space-y-2">
-          <!-- 상단 스코어바 -->
-          <div class="flex items-center justify-between gap-2 bg-slate-900/90 rounded-xl px-2.5 py-1.5 border border-slate-700/70">
-            <div class="flex items-center gap-1.5">
-              <span id="bt-blv" class="px-2 py-0.5 rounded-lg bg-blue-600 text-white text-xs font-extrabold whitespace-nowrap">B Lv.1</span>
-              <span id="bt-bk" class="text-xs font-bold text-sky-300">0K</span>
-            </div>
-            <div class="text-center min-w-0">
-              <div id="bt-obj-banner" class="text-[11px] font-extrabold text-amber-300 truncate">${s.map.icon} ${s.map.name}</div>
-              <div id="bt-clock" class="text-[11px] font-mono text-slate-300">00:00</div>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <span id="bt-rk" class="text-xs font-bold text-rose-300">0K</span>
-              <span id="bt-rlv" class="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-xs font-extrabold whitespace-nowrap">R Lv.1</span>
+          <!-- 상단 관전 스코어보드 (v5.4) -->
+          <div class="bg-slate-950/90 rounded-xl px-3 py-2 border border-slate-700/80 space-y-1">
+            <div class="grid grid-cols-3 items-center gap-2">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span id="bt-blv" class="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-extrabold whitespace-nowrap">Lv.1</span>
+                <div class="min-w-0">
+                  <div class="text-[11px] font-extrabold text-sky-300 truncate">⚡ BLUE STORM</div>
+                  <div class="text-[10px] text-slate-400 flex items-center gap-1.5"><span id="bt-bk" class="text-sky-300 font-bold">0K</span><span id="bt-btow" class="text-slate-300">🏰4</span></div>
+                </div>
+              </div>
+              <div class="text-center">
+                <div id="bt-clock" class="text-sm font-mono font-extrabold text-white tracking-wider">00:00</div>
+                <div id="bt-obj-banner" class="text-[10px] font-extrabold text-amber-300 truncate">${s.map.icon} ${s.map.name}</div>
+              </div>
+              <div class="flex items-center justify-end gap-1.5 min-w-0 text-right">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-extrabold text-rose-300 truncate">${s.opponent.badge || '🔴'} ${s.opponent.name}</div>
+                  <div class="text-[10px] text-slate-400 flex items-center justify-end gap-1.5"><span id="bt-rtow" class="text-slate-300">🏰4</span><span id="bt-rk" class="text-rose-300 font-bold">0K</span></div>
+                </div>
+                <span id="bt-rlv" class="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[11px] font-extrabold whitespace-nowrap">Lv.1</span>
+              </div>
             </div>
           </div>
 
@@ -502,13 +512,15 @@
             </div>
           </div>
 
-          <!-- 팀 전술 명령 -->
-          <div class="grid grid-cols-4 gap-1.5">
+          <!-- 팀 전술 명령 (v5.1 6종 세분화) -->
+          <div class="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
             ${[
               ['AI', '🤖 기본 AI'],
+              ['ENGAGE', '⚔️ 한타 이니시'],
+              ['SPLIT', '🏃 스플릿'],
               ['PUSH', '🏰 라인 푸시'],
               ['OBJ', '◈ 오브젝트'],
-              ['RETREAT', '🛡️ 전원 후퇴']
+              ['RETREAT', '🛡️ 후퇴']
             ].map(([k, lbl]) => `
               <button data-order="${k}" onclick="window.BattleEngine.setOrder('${k}')"
                 class="bt-order-btn btn py-1.5 rounded-lg text-[11px] font-bold border whitespace-nowrap ${k === 'AI' ? 'bg-sky-600 border-sky-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300'}">
@@ -517,14 +529,21 @@
             `).join('')}
           </div>
 
-          <!-- 컨트롤 바 (궁극기 수동/자동 토글 포함) -->
-          <div class="grid grid-cols-6 gap-1">
-            <button id="bt-pause-btn" onclick="window.BattleEngine.togglePause()" class="btn py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] sm:text-[11px] font-bold text-slate-200 whitespace-nowrap">⏸ 정지</button>
-            <button id="bt-spd-btn" onclick="window.BattleEngine.cycleSpeed()" class="btn py-1.5 rounded-lg bg-indigo-600 border border-indigo-400 text-[10px] sm:text-[11px] font-bold text-white whitespace-nowrap">⏩ 1x</button>
-            <button id="bt-ult-mode-btn" onclick="window.BattleEngine.toggleManualUlt()" class="btn py-1.5 rounded-lg bg-emerald-700 border border-emerald-500 text-[10px] sm:text-[11px] font-bold text-white whitespace-nowrap">⚡ R자동</button>
-            <button onclick="window.BattleEngine.openStats()" class="btn py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] sm:text-[11px] font-bold text-slate-200 whitespace-nowrap">📊 통계</button>
-            <button id="bt-sfx-btn" onclick="window.BattleEngine.toggleSfx()" class="btn py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] sm:text-[11px] font-bold text-slate-200 whitespace-nowrap">${SFX.enabled ? '🔊 음향' : '🔇 끔'}</button>
-            <button onclick="window.BattleEngine.skipBattle()" class="btn py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-400 text-[10px] sm:text-[11px] font-extrabold text-white whitespace-nowrap">⚡ 스킵</button>
+          <!-- 배속 & 관전 컨트롤 바 (v5.4) -->
+          <div class="flex flex-wrap items-center justify-between gap-1.5 bg-slate-900/80 p-1.5 rounded-xl border border-slate-800">
+            <div class="flex items-center gap-1">
+              <button id="bt-pause-btn" onclick="window.BattleEngine.togglePause()" class="btn px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">⏸ 정지</button>
+              ${[1, 2, 3, 4].map(sp => `
+                <button data-spd="${sp}" onclick="window.BattleEngine.setSpeed(${sp})" class="bt-spd-btn btn px-2 py-1.5 rounded-lg border text-[11px] font-extrabold whitespace-nowrap ${sp === 1 ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300'}">${sp}x</button>
+              `).join('')}
+            </div>
+            <div class="flex items-center gap-1">
+              <button id="bt-ult-mode-btn" onclick="window.BattleEngine.toggleManualUlt()" class="btn px-2 py-1.5 rounded-lg bg-emerald-700 border border-emerald-500 text-[11px] font-bold text-white whitespace-nowrap">⚡ R자동</button>
+              <button id="bt-view-btn" onclick="window.BattleEngine.toggleSpectatorFocus()" class="btn px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold text-cyan-300 whitespace-nowrap">👁️ 집중</button>
+              <button onclick="window.BattleEngine.openStats()" class="btn px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📊 통계</button>
+              <button id="bt-sfx-btn" onclick="window.BattleEngine.toggleSfx()" class="btn px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">${SFX.enabled ? '🔊' : '🔇'}</button>
+              <button onclick="window.BattleEngine.skipBattle()" class="btn px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-400 text-[11px] font-extrabold text-white whitespace-nowrap">⚡ 스킵</button>
+            </div>
           </div>
 
           <!-- 아군 5인 슬림 컨트롤 카드 (개별 오더 + 수동 R 발동) -->
@@ -664,7 +683,11 @@
       u.revealTimer = Math.max(u.revealTimer, 2.2);
       const role = u.hero.role;
       const effColor = role === 'SUPPORT' ? '#4ade80' : (role === 'MAGE' ? (u.hero.id === 'glacia' ? '#38bdf8' : '#f97316') : (u.team === 'blue' ? '#38bdf8' : '#fb7185'));
-      s.effects.push({ type: 'ult', x: u.x, y: u.y, r: 58, color: effColor, t: 0.65, maxT: 0.65 });
+      s.effects.push({ type: 'ult', x: u.x, y: u.y, r: 64, color: effColor, t: 0.72, maxT: 0.72 });
+      s.effects.push({ type: 'ult_burst', x: u.x, y: u.y, r: 74, color: effColor, t: 0.55, maxT: 0.55 });
+      s.effects.push({ type: 'callout', x: u.x, y: u.y - 34, text: `⚡ ${u.hero.r.name}!`, color: effColor, t: 1.35, maxT: 1.35 });
+      s.shakeTimer = Math.max(s.shakeTimer || 0, 0.28);
+      s.ultBanner = { text: `${u.team === 'blue' ? '⚡' : '🔥'} ${u.hero.name} — ${u.hero.r.name}!`, color: effColor, t: 1.75, maxT: 1.75 };
       SFX.ult();
 
       const atkPower = u.atk * (u.jglBuff > 0 ? 1.15 : 1);
@@ -692,7 +715,7 @@
         targets.forEach(e => {
           this.dealDamage(u, e, atkPower * 2.55, 'hero');
           s.effects.push({ type: 'ult', x: e.x, y: e.y, r: 30, color: effColor, t: 0.45, maxT: 0.45 });
-          if (u.hero.id === 'glacia') e.stun = Math.max(e.stun, 1.1);
+          if (u.hero.id === 'glacia' || u.hero.id === 'mordek') e.stun = Math.max(e.stun, 1.1);
         });
       }
     },
@@ -704,11 +727,30 @@
       if (b) b.textContent = this.state.paused ? '▶ 재개' : '⏸ 정지';
     },
 
+    setSpeed(sp) {
+      if (!this.state) return;
+      this.state.speed = sp;
+      document.querySelectorAll('.bt-spd-btn').forEach(btn => {
+        const active = Number(btn.dataset.spd) === sp;
+        btn.className = 'bt-spd-btn btn px-2 py-1.5 rounded-lg border text-[11px] font-extrabold whitespace-nowrap ' +
+          (active ? 'bg-indigo-600 border-indigo-400 text-white' : 'bg-slate-800 border-slate-700 text-slate-300');
+      });
+    },
+
     cycleSpeed() {
       if (!this.state) return;
-      this.state.speed = this.state.speed === 1 ? 2 : (this.state.speed === 2 ? 3 : 1);
-      const b = document.getElementById('bt-spd-btn');
-      if (b) b.textContent = '⏩ ' + this.state.speed + 'x';
+      const next = this.state.speed >= 4 ? 1 : this.state.speed + 1;
+      this.setSpeed(next);
+    },
+
+    toggleSpectatorFocus() {
+      const allies = document.getElementById('bt-allies');
+      const btn = document.getElementById('bt-view-btn');
+      if (!allies || !btn) return;
+      const hidden = allies.classList.toggle('hidden');
+      btn.textContent = hidden ? '👁️ 패널열기' : '👁️ 집중';
+      btn.className = 'btn px-2 py-1.5 rounded-lg border text-[11px] font-bold whitespace-nowrap ' +
+        (hidden ? 'bg-cyan-600 border-cyan-400 text-white' : 'bg-slate-800 border-slate-700 text-cyan-300');
     },
 
     toggleSfx() {
@@ -988,8 +1030,31 @@
           }
         }
 
-        // 궁극기 자동 발동 (아군은 R수동 모드일 때 자동 발동 안 함)
+        // v5.1 레벨별 특성 각성 (Lv.4 / Lv.7 / Lv.10 도달 시 실전 스탯 자동 강화)
         const teamLv = u.team === 'blue' ? s.blueLv : s.redLv;
+        if (!u.talentTier) u.talentTier = 0;
+        if (teamLv >= 4 && u.talentTier < 1) {
+          u.talentTier = 1;
+          const t4 = u.hero.talents && u.hero.talents.lv4 ? u.hero.talents.lv4[0] : null;
+          u.atk = Math.round(u.atk * 1.07);
+          u.maxHp = Math.round(u.maxHp * 1.07);
+          u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * 0.07));
+          s.effects.push({ type: 'callout', x: u.x, y: u.y - 28, text: `✦ Lv.4 ${t4 ? t4.n : '특성 각성'}`, color: '#fbbf24', t: 1.4, maxT: 1.4 });
+        } else if (teamLv >= 7 && u.talentTier < 2) {
+          u.talentTier = 2;
+          const t7 = u.hero.talents && u.hero.talents.lv7 ? u.hero.talents.lv7[0] : null;
+          u.atk = Math.round(u.atk * 1.08);
+          u.spd = Math.round(u.spd * 1.06);
+          s.effects.push({ type: 'callout', x: u.x, y: u.y - 28, text: `✦ Lv.7 ${t7 ? t7.n : '특성 각성'}`, color: '#38bdf8', t: 1.4, maxT: 1.4 });
+        } else if (teamLv >= 10 && u.talentTier < 3) {
+          u.talentTier = 3;
+          const t10 = u.hero.talents && u.hero.talents.lv10 ? u.hero.talents.lv10[0] : null;
+          u.atk = Math.round(u.atk * 1.10);
+          u.rMaxCd = Math.max(8, Math.round(u.rMaxCd * 0.85));
+          s.effects.push({ type: 'callout', x: u.x, y: u.y - 28, text: `✦ Lv.10 ${t10 ? t10.n : '궁극기 각성'}`, color: '#c084fc', t: 1.5, maxT: 1.5 });
+        }
+
+        // 궁극기 자동 발동 (아군은 R수동 모드일 때 자동 발동 안 함)
         const autoCastR = (u.team === 'red') || !s.manualUlt;
         if (teamLv >= 4 && u.rCd <= 0 && autoCastR) {
           const nearbyEnemies = s.units.filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 65);
@@ -1058,17 +1123,29 @@
           targetType = 'boss';
         }
 
-        // 5. 시야 내 적 영웅
+        // 5. 시야 내 적 영웅 (v5.1 역할군별 타겟팅 + 한타 이니시 / 스플릿 오더 반영)
         if (!target) {
           const enemies = s.units.filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e));
-          let nearest = null, bestD = 9999;
+          const engageDist = effectiveOrder === 'ENGAGE' ? 380
+            : (effectiveOrder === 'SPLIT' ? 85
+              : ((effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 115 : 205));
+          let chosen = null, bestScore = 99999;
           for (const e of enemies) {
             const d = Math.hypot(e.x - u.x, e.y - u.y);
-            if (d < bestD) { bestD = d; nearest = e; }
+            if (d > engageDist) continue;
+            let score = d;
+            if (u.hero.role === 'ASSASSIN') {
+              const isSquishy = (e.hero.role === 'MARKSMAN' || e.hero.role === 'MAGE' || e.hero.role === 'SUPPORT');
+              score -= (isSquishy ? 95 : 0) + (1 - e.hp / e.maxHp) * 90;
+            } else if (u.hero.role === 'TANK') {
+              score -= (e.hero.role === 'ASSASSIN' || e.hero.role === 'BRUISER' ? 30 : 0);
+            } else if (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE') {
+              score -= (1 - e.hp / e.maxHp) * 45;
+            }
+            if (score < bestScore) { bestScore = score; chosen = e; }
           }
-          const engageDist = (effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 115 : 195;
-          if (nearest && bestD < engageDist) {
-            target = nearest;
+          if (chosen) {
+            target = chosen;
             targetType = 'hero';
           }
         }
@@ -1107,10 +1184,19 @@
           const effRange = targetType === 'struct' ? u.range + 22 : u.range;
           const canShoot = dist <= effRange && (u.range >= 95 || hasLandLOS(u.x, u.y, target.x, target.y));
           if (!canShoot) {
-            this.moveToward(u, target.x, target.y, dt);
-            u.status = targetType === 'camp' ? '정글링' : (targetType === 'struct' ? '진격' : '추격');
+            const engBoost = (effectiveOrder === 'ENGAGE' && (u.hero.role === 'TANK' || u.hero.role === 'BRUISER' || u.hero.role === 'ASSASSIN')) ? 1.14 : 1.0;
+            this.moveToward(u, target.x, target.y, dt * engBoost);
+            u.status = effectiveOrder === 'ENGAGE' ? '이니시' : (effectiveOrder === 'SPLIT' ? '스플릿' : (targetType === 'camp' ? '정글링' : (targetType === 'struct' ? '진격' : '추격')));
           } else {
-            u.status = targetType === 'camp' ? '정글링' : '교전';
+            // v5.1 원딜/메이지/힐러 카이팅 (적이 너무 가까이 붙으면 쿨타임 중 뒤로 스텝)
+            if (targetType === 'hero' && (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE' || u.hero.role === 'SUPPORT') && dist < u.range * 0.58 && u.atkCd > 0.14) {
+              const kx = u.x + (u.x - target.x) * 0.65;
+              const ky = u.y + (u.y - target.y) * 0.65;
+              this.moveToward(u, kx, ky, dt * 0.9);
+              u.status = '카이팅';
+            } else {
+              u.status = targetType === 'camp' ? '정글링' : '교전';
+            }
             u.revealTimer = Math.max(u.revealTimer, 2.0);
             if (u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
               u.qCd = 4.6;
@@ -1177,6 +1263,8 @@
 
       s.projectiles = s.projectiles.filter(p => { p.t += dt; return p.t < p.dur; });
       s.effects = s.effects.filter(e => { e.t -= dt; return e.t > 0; });
+      if (s.shakeTimer > 0) s.shakeTimer = Math.max(0, s.shakeTimer - dt);
+      if (s.ultBanner) { s.ultBanner.t -= dt; if (s.ultBanner.t <= 0) s.ultBanner = null; }
 
       const bCore = s.structures.find(t => t.id === 'blue_core');
       const rCore = s.structures.find(t => t.id === 'red_core');
@@ -1425,6 +1513,11 @@
       const ctx = this.ctx;
       if (!ctx || !s) return;
       const { W, H } = s;
+      ctx.save();
+      if (s.shakeTimer > 0) {
+        const mag = s.shakeTimer * 16;
+        ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+      }
 
       // 1. 픽셀 아레나 배경 맵
       if (mapImgsReady[ACTIVE_MAP_KEY]) {
@@ -1760,7 +1853,47 @@
           ctx.fillStyle = '#4ade80';
           ctx.fillRect(e.x - 2, e.y - 30, 4, 12);
           ctx.fillRect(e.x - 6, e.y - 26, 12, 4);
+        } else if (e.type === 'ult_burst') {
+          ctx.strokeStyle = e.color;
+          ctx.lineWidth = 2.5;
+          const rad = (e.r || 60) * (1.25 - alpha * 0.45);
+          for (let k = 0; k < 8; k++) {
+            const ang = (Math.PI * 2 * k) / 8 + (1 - alpha) * 0.6;
+            ctx.beginPath();
+            ctx.moveTo(e.x + Math.cos(ang) * rad * 0.35, e.y + Math.sin(ang) * rad * 0.35);
+            ctx.lineTo(e.x + Math.cos(ang) * rad, e.y + Math.sin(ang) * rad);
+            ctx.stroke();
+          }
+        } else if (e.type === 'callout') {
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          const rise = (1 - alpha) * 18;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
+          const tw = ctx.measureText(e.text).width + 10;
+          ctx.fillRect(e.x - tw / 2, e.y - rise - 11, tw, 15);
+          ctx.fillStyle = e.color || '#fde047';
+          ctx.fillText(e.text, e.x, e.y - rise);
         }
+        ctx.restore();
+      }
+
+      ctx.restore(); // end screen shake
+
+      // v5.1 궁극기 발동 상단 배너
+      if (s.ultBanner) {
+        const ba = Math.min(1, s.ultBanner.t * 2.2);
+        ctx.save();
+        ctx.globalAlpha = ba;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.strokeStyle = s.ultBanner.color || '#38bdf8';
+        ctx.lineWidth = 2;
+        const bw = 260, bh = 28, bx = (W - bw) / 2, by = 12;
+        ctx.fillRect(bx, by, bw, bh);
+        ctx.strokeRect(bx, by, bw, bh);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(s.ultBanner.text, W / 2, by + 18);
         ctx.restore();
       }
     },
@@ -1771,10 +1904,14 @@
       const bKills = s.units.filter(u => u.team === 'blue').reduce((a, u) => a + u.kills, 0);
       const rKills = s.units.filter(u => u.team === 'red').reduce((a, u) => a + u.kills, 0);
       const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-      setTxt('bt-blv', 'B Lv.' + s.blueLv);
-      setTxt('bt-rlv', 'R Lv.' + s.redLv);
+      const bTow = s.structures.filter(t => t.team === 'blue' && t.type === 'tower' && t.hp > 0).length;
+      const rTow = s.structures.filter(t => t.team === 'red' && t.type === 'tower' && t.hp > 0).length;
+      setTxt('bt-blv', 'Lv.' + s.blueLv);
+      setTxt('bt-rlv', 'Lv.' + s.redLv);
       setTxt('bt-bk', bKills + 'K');
       setTxt('bt-rk', rKills + 'K');
+      setTxt('bt-btow', '🏰' + bTow);
+      setTxt('bt-rtow', '🏰' + rTow);
       const mm = String(Math.floor(s.time / 60)).padStart(2, '0');
       const ss = String(Math.floor(s.time % 60)).padStart(2, '0');
       setTxt('bt-clock', mm + ':' + ss);
