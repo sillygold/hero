@@ -938,17 +938,20 @@
         ctx.fill();
       }
 
-      // 영웅 유닛 (38px 대형 도트 + 팀 발판 + 기하학 역할군 엠블럼, 깨지는 작은 글씨 없음)
+      // 영웅 유닛 (50px 고해상도 치비 도트 + 팀 발판 + 적군 좌우 반전 + 기하학 역할군 엠블럼)
+      const isHiRes = !!window.SpriteEngine.isSheetLoaded;
       const alive = s.units.filter(u => !u.dead).sort((a, b) => a.y - b.y);
       for (const u of alive) {
         const isBlue = u.team === 'blue';
         const teamLv = isBlue ? s.blueLv : s.redLv;
+        const sz = isHiRes ? 50 : 38;
+        const bob = u.stun > 0 ? 0 : Math.sin(s.time * 8 + u.idx * 1.3) * 1.4;
 
         // 팀 발판 링 + 그림자
         ctx.save();
         ctx.beginPath();
-        ctx.ellipse(u.x, u.y + 15, 17, 7, 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.ellipse(u.x, u.y + 16, 19, 7.5, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(0,0,0,0.48)';
         ctx.fill();
         ctx.lineWidth = 2.4;
         ctx.strokeStyle = isBlue ? '#38bdf8' : '#fb7185';
@@ -957,18 +960,21 @@
         // Lv.4 이상 각성 오라
         if (teamLv >= 4) {
           ctx.beginPath();
-          ctx.ellipse(u.x, u.y + 15, 20, 9, 0, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(250,204,21,0.55)';
-          ctx.lineWidth = 1.2;
+          ctx.ellipse(u.x, u.y + 16, 22, 9.5, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(250,204,21,0.58)';
+          ctx.lineWidth = 1.3;
           ctx.stroke();
         }
         ctx.restore();
 
-        // 38x38 선명한 SD 치비 픽셀 스프라이트
+        // 치비 스프라이트 (아군 우향 / 적군 좌향 반전 + 고품질 축소)
         const spr = window.SpriteEngine.getCanvas(u.hero.id);
         ctx.save();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(spr, Math.round(u.x - 19), Math.round(u.y - 21), 38, 38);
+        ctx.imageSmoothingEnabled = isHiRes;
+        if (isHiRes) ctx.imageSmoothingQuality = 'high';
+        ctx.translate(Math.round(u.x), Math.round(u.y + 17 + bob));
+        if (!isBlue) ctx.scale(-1, 1);
+        ctx.drawImage(spr, -sz / 2, -sz, sz, sz);
         ctx.restore();
 
         // 기절 회전 별 이펙트
@@ -977,15 +983,15 @@
             const ang = s.time * 7 + (i * Math.PI * 2) / 3;
             ctx.fillStyle = '#fde047';
             ctx.beginPath();
-            ctx.arc(u.x + Math.cos(ang) * 12, u.y - 22 + Math.sin(ang) * 4, 2.5, 0, Math.PI * 2);
+            ctx.arc(u.x + Math.cos(ang) * 13, u.y - 31 + Math.sin(ang) * 4, 2.5, 0, Math.PI * 2);
             ctx.fill();
           }
         }
 
         // HP / 보호막 바 + 좌측 기하학 역할군 엠블럼
-        const barW = 34, barH = 5;
+        const barW = 36, barH = 5;
         const bx = u.x - barW / 2 + 5;
-        const by = u.y - 27;
+        const by = u.y - (isHiRes ? 38 : 27);
         ctx.fillStyle = '#0f172a';
         ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
         ctx.fillStyle = isBlue ? '#22c55e' : '#f43f5e';
@@ -1058,7 +1064,7 @@
           return `
             <div class="flex items-center justify-between gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-2.5 py-1.5">
               <div class="flex items-center gap-2 min-w-0">
-                <img src="${window.SpriteEngine.getUrl(u.hero.id)}" class="w-8 h-8 pixel-art rounded-lg bg-slate-800 p-0.5 shrink-0" />
+                <img src="${window.SpriteEngine.getUrl(u.hero.id)}" class="w-10 h-10 pixel-art rounded-lg bg-slate-800 p-0.5 shrink-0" />
                 <div class="min-w-0">
                   <div class="flex items-center gap-1.5">
                     <span class="text-xs font-extrabold text-slate-100 truncate">${u.hero.name}</span>

@@ -333,17 +333,64 @@
     HERO_MAP: Object.fromEntries(HEROES.map(h => [h.id, h]))
   };
 
-  // 16x16 SD 치비 픽셀아트 프로시저럴 렌더러 (귀엽고 선명하며 코드 경량화)
+  // 고해상도 20종 치비 도트 스프라이트 시트 로더 (sprites.png 5x4, 128x128 셀 + 로딩 전 폴백)
   const SpriteEngine = {
     canvases: {},
     dataUrls: {},
+    fallbackUrls: {},
+    isSheetLoaded: false,
 
     init() {
       HEROES.forEach(h => {
         const c = this.buildChibiCanvas(h);
+        const url = c.toDataURL();
         this.canvases[h.id] = c;
-        this.dataUrls[h.id] = c.toDataURL();
+        this.dataUrls[h.id] = url;
+        this.fallbackUrls[url] = h.id;
       });
+      this.loadSpriteSheet();
+    },
+
+    loadSpriteSheet() {
+      const img = new Image();
+      img.onload = () => {
+        const cols = 5, rows = 4;
+        const cw = Math.floor(img.width / cols);
+        const ch = Math.floor(img.height / rows);
+        if (cw < 16 || ch < 16) return;
+
+        HEROES.forEach((h, idx) => {
+          const c = document.createElement('canvas');
+          c.width = cw;
+          c.height = ch;
+          const ctx = c.getContext('2d');
+          ctx.clearRect(0, 0, cw, ch);
+          const col = idx % cols;
+          const row = Math.floor(idx / cols);
+          ctx.drawImage(img, col * cw, row * ch, cw, ch, 0, 0, cw, ch);
+          this.canvases[h.id] = c;
+          this.dataUrls[h.id] = c.toDataURL('image/png');
+        });
+
+        this.isSheetLoaded = true;
+
+        // 고해상도 스프라이트 축소 시 외곽선이 매끈하게 보이도록 .pixel-art 보정
+        if (!document.getElementById('chibi-sprite-style')) {
+          const st = document.createElement('style');
+          st.id = 'chibi-sprite-style';
+          st.textContent = '.pixel-art { image-rendering: auto !important; object-fit: contain; }';
+          document.head.appendChild(st);
+        }
+
+        // 이미 화면에 그려진 폴백 <img> 태그들을 스크롤 점프 없이 즉시 교체
+        document.querySelectorAll('img').forEach(el => {
+          const hid = this.fallbackUrls[el.src];
+          if (hid && this.dataUrls[hid]) {
+            el.src = this.dataUrls[hid];
+          }
+        });
+      };
+      img.src = './sprites.png?v=2';
     },
 
     getCanvas(heroId) {
