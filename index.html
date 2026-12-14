@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>히어로즈 아레나 매니저</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      background: #0b1020;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+      margin: 0;
+      padding: 0;
+      overflow-x: hidden;
+    }
+    .pixel-art { image-rendering: pixelated; image-rendering: crisp-edges; }
+    .card {
+      background: linear-gradient(180deg, #131c31 0%, #0f172a 100%);
+      border: 1px solid #24324f;
+      border-radius: 14px;
+    }
+    .btn {
+      transition: transform 0.08s ease, filter 0.12s ease;
+      cursor: pointer;
+      user-select: none;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    #error-banner {
+      display: none;
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 9999;
+      background: #991b1b;
+      color: #fff;
+      padding: 10px 14px;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    }
+  </style>
+  <script>
+    window.onerror = function (msg, src, line, col) {
+      var b = document.getElementById('error-banner');
+      if (b) {
+        var file = (src || '').split('/').pop() || 'script';
+        b.style.display = 'block';
+        b.innerHTML = '⚠️ 오류 감지 (' + file + ':' + line + '): ' + msg +
+          ' <button onclick="this.parentElement.style.display=\'none\'" style="margin-left:8px;background:#fff;color:#991b1b;padding:2px 6px;border-radius:4px;">닫기</button>';
+      }
+      return false;
+    };
+  </script>
+</head>
+<body class="min-h-screen pb-10">
+  <div id="error-banner"></div>
+
+  <!-- 메인 컨테이너 -->
+  <div id="app" class="max-w-3xl mx-auto px-3 pt-3">
+    <!-- 상단 헤더 -->
+    <header id="top-bar" class="card p-3 mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="text-base sm:text-lg font-extrabold tracking-tight text-sky-400">⚔️ 히어로즈 아레나 매니저</span>
+          <span id="hdr-season" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 whitespace-nowrap">시즌 1 · W1/10</span>
+        </div>
+        <div class="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+          <span id="hdr-team" class="font-bold text-slate-200">BLUE STORM</span>
+          <span>·</span>
+          <span id="hdr-record" class="text-emerald-400 font-semibold">0승 0패 (1위)</span>
+          <span>·</span>
+          <span id="hdr-ovr" class="text-amber-300 font-semibold">평균 OVR 70</span>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <div class="text-right">
+          <div class="text-[10px] text-slate-400">구단 자금</div>
+          <div id="hdr-money" class="text-sm sm:text-base font-extrabold text-emerald-400 whitespace-nowrap">1억 2,000만원</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- 로비 화면 -->
+    <main id="screen-lobby" class="space-y-3"></main>
+
+    <!-- 밴픽 화면 -->
+    <main id="screen-draft" class="hidden space-y-3"></main>
+
+    <!-- 5v5 전투 화면 -->
+    <main id="screen-battle" class="hidden space-y-3"></main>
+  </div>
+
+  <!-- 공용 모달 레이어 (z-50) -->
+  <div id="modal-root" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
+    <div id="modal-box" class="card w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border-sky-500/40"></div>
+  </div>
+
+  <!-- 상위 상세 모달 레이어 (z-[70], 재계약/순위표 위에도 표시) -->
+  <div id="submodal-root" class="hidden fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3">
+    <div id="submodal-box" class="card w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden shadow-2xl border-amber-400/50"></div>
+  </div>
+
+  <!-- 토스트 알림 -->
+  <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] px-4 py-2.5 rounded-xl bg-slate-900/95 border border-sky-400/50 text-sky-100 text-xs sm:text-sm font-bold shadow-xl whitespace-nowrap"></div>
+
+  <!-- 분리된 스크립트 로드 -->
+  <script src="./heroes.js"></script>
+  <script src="./battle.js"></script>
+  <script src="./main.js"></script>
+</body>
+</html>
