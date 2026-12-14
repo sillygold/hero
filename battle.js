@@ -241,9 +241,11 @@
         if (!this.state.paused) {
           const steps = this.state.speed;
           for (let s = 0; s < steps; s++) {
-            if (!this.state.finished) this.update(rawDt);
+            if (!this.state || this.state.finished) return;
+            this.update(rawDt);
           }
         }
+        if (!this.state || this.state.finished) return;
         this.draw();
         this.state.uiTick += rawDt;
         if (this.state.uiTick >= 0.16) {
