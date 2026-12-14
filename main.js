@@ -225,9 +225,11 @@
     },
 
     getCurrentWeekMatch() {
+      if (!this.state || !this.state.schedule) return null;
       const wk = this.state.schedule[this.state.week - 1];
       if (!wk) return null;
       const myMatch = wk.find(m => m.a === 'player' || m.b === 'player');
+      if (!myMatch) return null;
       const oppId = myMatch.a === 'player' ? myMatch.b : myMatch.a;
       return { weekMatches: wk, myMatch, opponent: this.getTeamById(oppId) };
     },
@@ -499,7 +501,8 @@
 
       const el = document.getElementById('screen-lobby');
       el.innerHTML = `
-        <!-- 다음 경기 카드 -->
+        <!-- 다음 경기 카드 (또는 시즌 종료 결산 대기 카드) -->
+        ${cur ? `
         <section class="card p-3.5 border-sky-500/40">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
             <div>
@@ -525,6 +528,16 @@
             </button>
           </div>
         </section>
+        ` : `
+        <section class="card p-4 border-amber-400/60 bg-gradient-to-r from-amber-950/30 to-slate-900">
+          <div class="text-[11px] font-bold text-amber-300">🏆 시즌 ${st.season} 정규 리그 종료 (${st.wins}승 ${st.losses}패)</div>
+          <div class="text-base font-extrabold text-white mt-0.5">10주차 모든 경기가 완료되었습니다!</div>
+          <div class="text-xs text-slate-300 mt-1">순위 상금을 정산하고 만료 선수 재계약 협상을 진행해 다음 시즌을 개막하세요.</div>
+          <button onclick="window.App.openSeasonSettlement()" class="btn mt-3 w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-extrabold text-sm shadow-lg">
+            🏆 시즌 결산 &amp; 재계약 협상 열기
+          </button>
+        </section>
+        `}
 
         <!-- 주간 구단 활동 (부수입 / 컨디션 관리, 주 1회) -->
         <section class="card p-3 border-emerald-500/30">
@@ -1780,6 +1793,10 @@
     },
 
     quickSkipFromLobby() {
+      if (!this.getCurrentWeekMatch()) {
+        this.openSeasonSettlement();
+        return;
+      }
       this.startDraft();
       this.autoCompleteDraft();
       this.skipFromDraft();
@@ -1950,12 +1967,19 @@
     },
 
     openSeasonSettlement() {
+      if (this.renewal && this.renewal.season === this.state.season) {
+        this.renderRenewalModal();
+        return;
+      }
       const st = this.state;
       const standings = this.getStandings();
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
       const prizes = [20000, 13500, 9000, 6000, 3500, 2000];
       const prize = prizes[myRank - 1] || 1000;
-      st.money += prize;
+      if (st.prizePaidSeason !== st.season) {
+        st.money += prize;
+        st.prizePaidSeason = st.season;
+      }
 
       // 계약 만료 선수 추출 (contract <= 1)
       const expiring = st.roster.filter(p => p.contract <= 1).map(p => {
@@ -1972,7 +1996,7 @@
         };
       });
 
-      this.renewal = { standings, myRank, prize, items: expiring };
+      this.renewal = { season: st.season, standings, myRank, prize, items: expiring };
       this.save();
       this.renderHeader();
       this.renderRenewalModal();
