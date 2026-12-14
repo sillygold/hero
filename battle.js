@@ -481,7 +481,7 @@
               <div class="flex items-center gap-1.5 min-w-0">
                 <span id="bt-blv" class="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-extrabold whitespace-nowrap">Lv.1</span>
                 <div class="min-w-0">
-                  <div class="text-[11px] font-extrabold text-sky-300 truncate">⚡ ${config.teamName || 'BLUE STORM'}</div>
+                  <div class="text-[11px] font-extrabold text-sky-300 truncate">⚡ ${s.teamName || 'BLUE STORM'}</div>
                   <div class="text-[10px] text-slate-400 flex items-center gap-1.5"><span id="bt-bk" class="text-sky-300 font-bold">0K</span><span id="bt-btow" class="text-slate-300">🏰4</span></div>
                 </div>
               </div>

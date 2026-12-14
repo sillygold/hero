@@ -1,4 +1,4 @@
-// main.js - v5.6 상단 새 게임 버튼 및 커스텀 시작 설정(구단명·시작 컨셉) 모달 추가
+// main.js - v5.7 전투 시작 ReferenceError(config) 수정 및 구단명 문자열 리터럴 버그 일괄 수정
 (function () {
   const D = window.GAME_DATA;
   const SAVE_KEY = 'heroes_arena_manager_v2';
@@ -182,8 +182,8 @@
     },
 
     getMyTeamName() {
-      const raw = (this.state && this.state.teamName) ? String(this.state.teamName).trim() : '${this.getMyTeamName()}';
-      return (raw || '${this.getMyTeamName()}').replace(/[<>&"]/g, '');
+      const raw = (this.state && this.state.teamName) ? String(this.state.teamName).trim() : 'BLUE STORM';
+      return (raw || 'BLUE STORM').replace(/[<>&"]/g, '');
     },
 
     openNewGameModal() {
@@ -211,7 +211,7 @@
           badge: '자금'
         }
       ];
-      const nameSamples = ['${this.getMyTeamName()}', 'SEOUL TITANS', 'APEX LEGENDS', 'RED PHANTOM', 'SKY DRAGONS'];
+      const nameSamples = ['BLUE STORM', 'SEOUL TITANS', 'APEX LEGENDS', 'RED PHANTOM', 'SKY DRAGONS'];
 
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
@@ -269,7 +269,7 @@
 
     startNewGameFromModal() {
       const inp = document.getElementById('ng-team-input');
-      const teamName = (inp ? inp.value : (this._ngTeamName || '${this.getMyTeamName()}')).trim() || '${this.getMyTeamName()}';
+      const teamName = (inp ? inp.value : (this._ngTeamName || 'BLUE STORM')).trim() || 'BLUE STORM';
       const preset = this._ngPreset || 'balanced';
       this.closeModal();
       this.newGame(false, { teamName, preset });
@@ -285,7 +285,7 @@
       }
       try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
 
-      const teamName = (opts.teamName || '${this.getMyTeamName()}').trim() || '${this.getMyTeamName()}';
+      const teamName = (opts.teamName || 'BLUE STORM').trim() || 'BLUE STORM';
       const preset = opts.preset || 'balanced';
       const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
 
@@ -2320,7 +2320,7 @@
       return `
         <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
           <div class="font-extrabold text-cyan-300">📊 경기 상세 리포트 (딜량 · 힐량 · K/D)</div>
-          ${renderTeam('blue', '⚡ ${this.getMyTeamName()}', 'text-sky-300', 'bg-sky-400')}
+          ${renderTeam('blue', `⚡ ${this.getMyTeamName()}`, 'text-sky-300', 'bg-sky-400')}
           ${renderTeam('red', '🔴 상대 구단', 'text-rose-300', 'bg-rose-400')}
         </div>
       `;
@@ -2374,7 +2374,7 @@
             <div>
               <div class="text-[11px] font-bold text-amber-300">${dr.matchLabel}</div>
               <div class="text-sm sm:text-base font-extrabold ${done ? 'text-emerald-400' : (curTurn.team === 'blue' ? 'text-sky-300' : 'text-rose-400')}">
-                ${done ? '✅ 밴픽 완료! 경기를 시작하세요' : `${curTurn.team === 'blue' ? '${this.getMyTeamName()}' : dr.opponent.name} ${curTurn.type === 'ban' ? '밴(BAN)' : '픽(PICK)'} (${dr.step + 1}/14)`}
+                ${done ? '✅ 밴픽 완료! 경기를 시작하세요' : `${curTurn.team === 'blue' ? this.getMyTeamName() : dr.opponent.name} ${curTurn.type === 'ban' ? '밴(BAN)' : '픽(PICK)'} (${dr.step + 1}/14)`}
               </div>
               <div class="text-xs text-slate-400">상대: ${dr.opponent.badge || ''} ${dr.opponent.name} · 전장: ${dr.map.icon} ${dr.map.name} · 분석실 Lv.${aLv}</div>
             </div>
