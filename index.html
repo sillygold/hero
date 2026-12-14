@@ -66,7 +66,7 @@
     <header id="top-bar" class="card p-3 mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
         <div class="flex items-center gap-2">
-          <span class="text-base sm:text-lg font-extrabold tracking-tight text-sky-400">⚔️ 히어로즈 아레나 매니저 <span class="text-[10px] font-bold text-emerald-400 align-middle">v5.5</span></span>
+          <span class="text-base sm:text-lg font-extrabold tracking-tight text-sky-400">⚔️ 히어로즈 아레나 매니저 <span class="text-[10px] font-bold text-emerald-400 align-middle">v5.6</span></span>
           <span id="hdr-season" class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 whitespace-nowrap">시즌 1 · W1/10</span>
         </div>
         <div class="text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
@@ -77,11 +77,14 @@
           <span id="hdr-ovr" class="text-amber-300 font-semibold">평균 OVR 70</span>
         </div>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2.5">
         <div class="text-right">
           <div class="text-[10px] text-slate-400">구단 자금</div>
           <div id="hdr-money" class="text-sm sm:text-base font-extrabold text-emerald-400 whitespace-nowrap">1억 2,000만원</div>
         </div>
+        <button onclick="window.App.openNewGameModal()" class="btn px-2.5 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 border border-rose-400/50 text-white text-xs font-extrabold whitespace-nowrap shadow">
+          🔄 새 게임
+        </button>
       </div>
     </header>
 
@@ -109,8 +112,8 @@
   <div id="toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] px-4 py-2.5 rounded-xl bg-slate-900/95 border border-sky-400/50 text-sky-100 text-xs sm:text-sm font-bold shadow-xl whitespace-nowrap"></div>
 
   <!-- 분리된 스크립트 로드 -->
-  <script src="./heroes.js?v=17"></script>
-  <script src="./battle.js?v=17"></script>
-  <script src="./main.js?v=17"></script>
+  <script src="./heroes.js?v=18"></script>
+  <script src="./battle.js?v=18"></script>
+  <script src="./main.js?v=18"></script>
 </body>
 </html>

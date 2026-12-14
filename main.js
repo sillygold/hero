@@ -1,4 +1,4 @@
-// main.js - v5.5 선수 개인 기록(시즌/통산) & 시즌 어워드(MVP·최다킬·최고승률 영웅) 명예의 전당 통합
+// main.js - v5.6 상단 새 게임 버튼 및 커스텀 시작 설정(구단명·시작 컨셉) 모달 추가
 (function () {
   const D = window.GAME_DATA;
   const SAVE_KEY = 'heroes_arena_manager_v2';
@@ -181,13 +181,137 @@
       }
     },
 
-    newGame(confirmAsk = true) {
-      if (confirmAsk && !confirm('현재 진행 중인 시즌을 초기화하고 새 게임을 시작할까요?')) return;
+    getMyTeamName() {
+      const raw = (this.state && this.state.teamName) ? String(this.state.teamName).trim() : '${this.getMyTeamName()}';
+      return (raw || '${this.getMyTeamName()}').replace(/[<>&"]/g, '');
+    },
+
+    openNewGameModal() {
+      const curName = this.getMyTeamName();
+      if (!this._ngPreset) this._ngPreset = 'balanced';
+      if (!this._ngTeamName) this._ngTeamName = curName;
+      const preset = this._ngPreset;
+      const presets = [
+        {
+          id: 'balanced',
+          title: '⚖️ 밸런스 구단 (기본)',
+          desc: '주전 평균 OVR ~71 · 초기 자금 1억 2,000만원 · 벤치 유망주 2명',
+          badge: '추천'
+        },
+        {
+          id: 'youth',
+          title: '🌱 유망주 육성형',
+          desc: '주전 평균 OVR ~67 · S~A급 고포텐(최대 90+) 신예 4명 · 자금 1억 4,000만원',
+          badge: '육성'
+        },
+        {
+          id: 'rich',
+          title: '💰 빅마켓 재벌 구단',
+          desc: '주전 평균 OVR ~68 · 초기 자금 2억 5,000만원 (트레이드·시설 투자 특화)',
+          badge: '자금'
+        }
+      ];
+      const nameSamples = ['${this.getMyTeamName()}', 'SEOUL TITANS', 'APEX LEGENDS', 'RED PHANTOM', 'SKY DRAGONS'];
+
+      this.openModal(`
+        <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-base font-extrabold text-rose-300">🔄 새 게임 시작</h3>
+            <p class="text-xs text-slate-400">현재 시즌 데이터를 초기화하고 시즌 1부터 새롭게 시작합니다.</p>
+          </div>
+          <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
+        </div>
+        <div class="p-4 overflow-y-auto space-y-3 text-xs">
+          <div class="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/40 text-amber-200">
+            ⚠️ 새 게임을 시작하면 현재 진행 중인 <b>시즌 ${this.state ? this.state.season : 1} (${curName})</b> 기록과 로스터가 초기화됩니다.
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="block font-extrabold text-sky-300">🏷️ 구단 이름 설정</label>
+            <input id="ng-team-input" type="text" maxlength="18" value="${this._ngTeamName.replace(/"/g, '&quot;')}"
+              oninput="window.App._ngTeamName = this.value"
+              placeholder="구단 이름을 입력하세요"
+              class="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-400 outline-none text-sm font-extrabold text-white" />
+            <div class="flex flex-wrap gap-1.5 pt-0.5">
+              ${nameSamples.map(nm => `
+                <button type="button" onclick="window.App._ngTeamName='${nm}'; document.getElementById('ng-team-input').value='${nm}'"
+                  class="btn px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200">${nm}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="font-extrabold text-emerald-300">🎯 시작 구단 컨셉 선택</div>
+            ${presets.map(pr => {
+              const sel = preset === pr.id;
+              return `
+                <button type="button" onclick="window.App._ngPreset='${pr.id}'; window.App.openNewGameModal()"
+                  class="btn w-full p-3 rounded-xl border text-left transition ${sel ? 'bg-sky-950/60 border-sky-400 ring-1 ring-sky-400' : 'bg-slate-900/80 border-slate-800 hover:border-slate-600'}">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-sm text-white">${pr.title}</span>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full font-extrabold ${sel ? 'bg-sky-500 text-white' : 'bg-slate-800 text-slate-300'}">${sel ? '✓ 선택됨' : pr.badge}</span>
+                  </div>
+                  <div class="text-xs text-slate-300 mt-1">${pr.desc}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="pt-1 grid grid-cols-3 gap-2">
+            <button type="button" onclick="window.App.closeModal()" class="btn py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs">취소</button>
+            <button type="button" onclick="window.App.startNewGameFromModal()" class="btn col-span-2 py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg">
+              🚀 새 게임 시작하기
+            </button>
+          </div>
+        </div>
+      `, 'new_game_modal');
+    },
+
+    startNewGameFromModal() {
+      const inp = document.getElementById('ng-team-input');
+      const teamName = (inp ? inp.value : (this._ngTeamName || '${this.getMyTeamName()}')).trim() || '${this.getMyTeamName()}';
+      const preset = this._ngPreset || 'balanced';
+      this.closeModal();
+      this.newGame(false, { teamName, preset });
+    },
+
+    newGame(confirmAsk = true, opts = {}) {
+      if (confirmAsk) {
+        this.openNewGameModal();
+        return;
+      }
+      if (window.BattleEngine && typeof window.BattleEngine.stop === 'function') {
+        window.BattleEngine.stop();
+      }
+      try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+
+      const teamName = (opts.teamName || '${this.getMyTeamName()}').trim() || '${this.getMyTeamName()}';
+      const preset = opts.preset || 'balanced';
       const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
 
-      const roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 68, 75, 19, 24, rand(1, 2)));
-      roster.push(createPlayer(namePool, 'MID', 59, 67, 18, 20, 1));
-      roster.push(createPlayer(namePool, 'ADC', 59, 67, 18, 20, 2));
+      let startMoney = 12000;
+      let roster = [];
+      if (preset === 'youth') {
+        startMoney = 14000;
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 64, 70, 18, 20, 2));
+        ['TOP', 'JGL', 'MID', 'ADC'].forEach(pos => {
+          const y = createPlayer(namePool, pos, 60, 66, 18, 19, 2);
+          y.maxMech = clamp(Math.max(y.maxMech, rand(88, 96)), y.mech, 99);
+          y.maxMacro = clamp(Math.max(y.maxMacro, rand(88, 96)), y.macro, 99);
+          y.maxTeam = clamp(Math.max(y.maxTeam, rand(88, 96)), y.team, 99);
+          y.pot = Math.round((y.maxMech + y.maxMacro + y.maxTeam) / 3);
+          roster.push(y);
+        });
+      } else if (preset === 'rich') {
+        startMoney = 25000;
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 65, 71, 19, 23, rand(1, 2)));
+        roster.push(createPlayer(namePool, 'MID', 58, 64, 18, 20, 1));
+        roster.push(createPlayer(namePool, 'SUP', 58, 64, 18, 20, 2));
+      } else {
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 68, 75, 19, 24, rand(1, 2)));
+        roster.push(createPlayer(namePool, 'MID', 59, 67, 18, 20, 1));
+        roster.push(createPlayer(namePool, 'ADC', 59, 67, 18, 20, 2));
+      }
 
       const aiTeams = D.AI_TEAMS.map((t, idx) => {
         const base = idx < 3 ? 74 : (idx < 7 ? 69 : 65);
@@ -204,13 +328,14 @@
       );
 
       this.state = {
+        teamName,
         season: 1,
         week: 1,
         phase: 'regular', // 'regular' | 'playoff' | 'masters' | 'transfer'
         playoff: null,
         masters: null,
         trophies: { league: 0, masters: 0, history: [] },
-        money: 12000,
+        money: startMoney,
         wins: 0,
         losses: 0,
         roster,
@@ -236,10 +361,11 @@
       this.draft = null;
       this.auction = null;
       this.renewal = null;
+      this.swapSourceId = null;
       this.save();
       this.showScreen('lobby');
       this.renderAll();
-      this.toast('🎮 10개 구단 정규 시즌이 개막했습니다!');
+      this.toast(`🎮 [${teamName}] 시즌 1 정규 리그가 새로 개막했습니다!`);
     },
 
     // ==================== 영웅 해금 풀 & 2시즌 주기 자동 패치노트 ====================
@@ -533,7 +659,7 @@
       if (id === 'player') {
         const starters = this.state.roster.slice(0, 5);
         const avg = Math.round(starters.reduce((a, p) => a + p.ovr, 0) / starters.length);
-        return { id: 'player', name: 'BLUE STORM', style: 'MY', badge: '⚡', budget: this.state.money, wins: this.state.wins, losses: this.state.losses, avgOvr: avg, roster: starters };
+        return { id: 'player', name: this.getMyTeamName(), style: 'MY', badge: '⚡', budget: this.state.money, wins: this.state.wins, losses: this.state.losses, avgOvr: avg, roster: starters };
       }
       const t = this.state.aiTeams.find(x => x.id === id);
       if (t) {
@@ -700,6 +826,8 @@
       else if (st.phase === 'masters') phaseTxt = `시즌 ${st.season} · 🌍 국제 마스터즈`;
       else if (st.phase === 'transfer') phaseTxt = `시즌 ${st.season} · 💼 스토브리그`;
       document.getElementById('hdr-season').textContent = phaseTxt;
+      const teamEl = document.getElementById('hdr-team');
+      if (teamEl) teamEl.textContent = this.getMyTeamName();
       const tr = st.trophies || { league: 0, masters: 0 };
       document.getElementById('hdr-record').textContent = `${st.wins}승 ${st.losses}패 (${myRank}위)${(tr.league || tr.masters) ? ` · 🏆${tr.league} 🌍${tr.masters}` : ''}`;
       document.getElementById('hdr-ovr').textContent = `평균 OVR ${avgOvr}`;
@@ -924,7 +1052,7 @@
               <div>
                 <div class="text-[11px] font-extrabold ${labelCls}">${cur.label}</div>
                 <div class="text-base font-extrabold text-white mt-0.5">
-                  BLUE STORM <span class="text-slate-400 font-normal">vs</span> ${cur.opponent.badge} ${cur.opponent.name}
+                  ${this.getMyTeamName()} <span class="text-slate-400 font-normal">vs</span> ${cur.opponent.badge} ${cur.opponent.name}
                   <span class="text-xs font-bold text-amber-300 ml-1">(OVR ${cur.opponent.avgOvr})</span>
                 </div>
                 <div class="text-xs text-slate-400 mt-0.5">전장: <b class="text-slate-200">${map.icon} ${map.name}</b> · 팬덤 <b class="text-pink-300">♥ ${st.fanBase || 100}</b>${(st.winStreak || 0) >= 2 ? ` · <b class="text-amber-300">🔥 ${st.winStreak}연승</b>` : ''}</div>
@@ -1685,7 +1813,7 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="space-y-1.5">
-              <div class="text-xs font-extrabold text-sky-300">📤 보낼 선수 (BLUE STORM)</div>
+              <div class="text-xs font-extrabold text-sky-300">📤 보낼 선수 (${this.getMyTeamName()})</div>
               ${st.roster.map(p => miniCard(p, tr.myPlayerId === p.id, `window.App.selectTradePlayer('my', '${p.id}')`, true)).join('')}
             </div>
             <div class="space-y-1.5">
@@ -1950,7 +2078,7 @@
 
       const entries = [];
       const myEff = myBid > 0 ? myBid : (a.leaderId === 'player' ? a.highBid : 0);
-      entries.push({ id: 'player', name: 'BLUE STORM (나)', bid: myEff, folded: myBid === 0 && a.leaderId !== 'player', isNew: myBid > 0 });
+      entries.push({ id: 'player', name: `${this.getMyTeamName()} (나)`, bid: myEff, folded: myBid === 0 && a.leaderId !== 'player', isNew: myBid > 0 });
 
       a.aiBidders.forEach(ai => {
         if (ai.folded || base + 200 > ai.maxCap) {
@@ -2192,7 +2320,7 @@
       return `
         <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
           <div class="font-extrabold text-cyan-300">📊 경기 상세 리포트 (딜량 · 힐량 · K/D)</div>
-          ${renderTeam('blue', '⚡ BLUE STORM', 'text-sky-300', 'bg-sky-400')}
+          ${renderTeam('blue', '⚡ ${this.getMyTeamName()}', 'text-sky-300', 'bg-sky-400')}
           ${renderTeam('red', '🔴 상대 구단', 'text-rose-300', 'bg-rose-400')}
         </div>
       `;
@@ -2246,7 +2374,7 @@
             <div>
               <div class="text-[11px] font-bold text-amber-300">${dr.matchLabel}</div>
               <div class="text-sm sm:text-base font-extrabold ${done ? 'text-emerald-400' : (curTurn.team === 'blue' ? 'text-sky-300' : 'text-rose-400')}">
-                ${done ? '✅ 밴픽 완료! 경기를 시작하세요' : `${curTurn.team === 'blue' ? 'BLUE STORM' : dr.opponent.name} ${curTurn.type === 'ban' ? '밴(BAN)' : '픽(PICK)'} (${dr.step + 1}/14)`}
+                ${done ? '✅ 밴픽 완료! 경기를 시작하세요' : `${curTurn.team === 'blue' ? '${this.getMyTeamName()}' : dr.opponent.name} ${curTurn.type === 'ban' ? '밴(BAN)' : '픽(PICK)'} (${dr.step + 1}/14)`}
               </div>
               <div class="text-xs text-slate-400">상대: ${dr.opponent.badge || ''} ${dr.opponent.name} · 전장: ${dr.map.icon} ${dr.map.name} · 분석실 Lv.${aLv}</div>
             </div>
@@ -2273,7 +2401,7 @@
           <div class="grid grid-cols-2 gap-2">
             <div class="p-2.5 rounded-xl bg-sky-950/30 border border-sky-500/40 space-y-1">
               <div class="flex justify-between text-[11px] font-bold">
-                <span class="text-sky-300">BLUE STORM</span>
+                <span class="text-sky-300">${this.getMyTeamName()}</span>
                 <span class="text-rose-300">BAN: ${dr.blueBans.map(id => D.HERO_MAP[id].name).join(', ') || '-'}</span>
               </div>
               ${blueSyn.badges.length ? `<div class="flex flex-wrap gap-1 pb-0.5">${blueSyn.badges.map(b => `<span class="text-[9px] px-1.5 py-0.5 rounded border font-bold ${b.cls}">${b.t}</span>`).join('')}</div>` : ''}
@@ -2436,6 +2564,7 @@
       const dr = this.draft;
       const starters = this.state.roster.slice(0, 5);
       return {
+        teamName: this.getMyTeamName(),
         map: dr.map,
         opponent: dr.opponent,
         expBonus: 1 + ((this.state.facilities.analyst || 1) - 1) * 0.05,
@@ -2674,7 +2803,7 @@
       const po = st.playoff;
       this.showScreen('lobby');
       const mvp = res && res.units ? [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0] : null;
-      const metaLine = `${cur.label} · BLUE STORM vs ${cur.opponent.badge || ''} ${cur.opponent.name} · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
+      const metaLine = `${cur.label} · ${this.getMyTeamName()} vs ${cur.opponent.badge || ''} ${cur.opponent.name} · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
 
       if (cur.stage === 'semi') {
         cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
@@ -2699,7 +2828,7 @@
             <div class="p-4 overflow-y-auto space-y-3 text-xs">
               <div class="p-3 rounded-xl bg-purple-950/40 border border-purple-500/40 space-y-1 text-center">
                 <div class="font-extrabold text-amber-300">🏆 플레이오프 결승전 대진 확정</div>
-                <div class="text-sm font-extrabold text-white">⚡ BLUE STORM vs ${this.getTeamById(other.winner).badge || ''} ${this.getTeamById(other.winner).name}</div>
+                <div class="text-sm font-extrabold text-white">⚡ ${this.getMyTeamName()} vs ${this.getTeamById(other.winner).badge || ''} ${this.getTeamById(other.winner).name}</div>
                 <div class="text-[11px] text-slate-400">반대편 4강: ${ta.name} vs ${tb.name} → <b>${this.getTeamById(other.winner).name}</b> 승</div>
               </div>
               ${this.renderMatchStatsHtml(res)}
@@ -2764,7 +2893,7 @@
           <p class="text-slate-200">국내 리그를 제패했습니다! 이제 세계 최강 해외 챔피언들과 <b>🌍 국제 마스터즈전</b> 우승컵을 놓고 격돌합니다.</p>
           <div class="p-3 rounded-xl bg-slate-900 border border-amber-500/40 space-y-1.5">
             <div class="font-extrabold text-amber-300">🌍 국제 마스터즈 4강 대진표</div>
-            <div>• 4강 1경기: <b class="text-sky-300">⚡ BLUE STORM</b> vs <b>${shuffled[0].badge} ${shuffled[0].name}</b> (${shuffled[0].region})</div>
+            <div>• 4강 1경기: <b class="text-sky-300">⚡ ${this.getMyTeamName()}</b> vs <b>${shuffled[0].badge} ${shuffled[0].name}</b> (${shuffled[0].region})</div>
             <div>• 4강 2경기: <b>${shuffled[1].badge} ${shuffled[1].name}</b> (${shuffled[1].region}) vs <b>${shuffled[2].badge} ${shuffled[2].name}</b> (${shuffled[2].region})</div>
           </div>
           ${lastRes ? this.renderMatchStatsHtml(lastRes) : ''}
@@ -2779,7 +2908,7 @@
       const regRank = st.playoff ? st.playoff.regRank : 1;
       this.showScreen('lobby');
       const mvp = res && res.units ? [...res.units].sort((a, b) => (b.kills * 2200 + b.dmg + b.heal * 0.7 - b.deaths * 1200) - (a.kills * 2200 + a.dmg + a.heal * 0.7 - a.deaths * 1200))[0] : null;
-      const metaLine = `${cur.label} · BLUE STORM vs ${cur.opponent.badge || ''} ${cur.opponent.name} (${cur.opponent.region || 'INTL'}) · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
+      const metaLine = `${cur.label} · ${this.getMyTeamName()} vs ${cur.opponent.badge || ''} ${cur.opponent.name} (${cur.opponent.region || 'INTL'}) · ${Math.floor((res.duration || 0) / 60)}분 ${(res.duration || 0) % 60}초${mvp ? ` · MVP: ${mvp.playerName} (${mvp.heroName})` : ''}`;
 
       if (cur.stage === 'semi') {
         cur.myMatch.winner = res.win ? 'player' : cur.opponent.id;
@@ -2803,7 +2932,7 @@
             <div class="p-4 overflow-y-auto space-y-3 text-xs">
               <div class="p-3 rounded-xl bg-amber-950/40 border border-amber-400/50 space-y-1 text-center">
                 <div class="font-extrabold text-amber-300">🌍 국제 마스터즈 결승전 대진 확정</div>
-                <div class="text-sm font-extrabold text-white">⚡ BLUE STORM vs ${this.getTeamById(other.winner).badge} ${this.getTeamById(other.winner).name}</div>
+                <div class="text-sm font-extrabold text-white">⚡ ${this.getMyTeamName()} vs ${this.getTeamById(other.winner).badge} ${this.getTeamById(other.winner).name}</div>
                 <div class="text-[11px] text-slate-400">반대편 4강: ${ta.badge} ${ta.name} vs ${tb.badge} ${tb.name} → <b>${this.getTeamById(other.winner).name}</b> 승</div>
               </div>
               ${this.renderMatchStatsHtml(res)}

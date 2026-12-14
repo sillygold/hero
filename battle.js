@@ -364,6 +364,7 @@
 
       this.state = {
         W, H,
+        teamName: config.teamName || 'BLUE STORM',
         map: config.map,
         opponent: config.opponent,
         blueSyn,
@@ -480,7 +481,7 @@
               <div class="flex items-center gap-1.5 min-w-0">
                 <span id="bt-blv" class="px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-extrabold whitespace-nowrap">Lv.1</span>
                 <div class="min-w-0">
-                  <div class="text-[11px] font-extrabold text-sky-300 truncate">⚡ BLUE STORM</div>
+                  <div class="text-[11px] font-extrabold text-sky-300 truncate">⚡ ${config.teamName || 'BLUE STORM'}</div>
                   <div class="text-[10px] text-slate-400 flex items-center gap-1.5"><span id="bt-bk" class="text-sky-300 font-bold">0K</span><span id="bt-btow" class="text-slate-300">🏰4</span></div>
                 </div>
               </div>
@@ -797,7 +798,7 @@
         </div>
         <div class="p-4 overflow-y-auto space-y-3">
           <div>
-            <div class="text-xs font-extrabold text-sky-400 mb-1">BLUE STORM (Lv.${s.blueLv})</div>
+            <div class="text-xs font-extrabold text-sky-400 mb-1">${s.teamName || 'BLUE STORM'} (Lv.${s.blueLv})</div>
             ${s.units.filter(u => u.team === 'blue').map(row).join('')}
           </div>
           <div>
