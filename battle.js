@@ -55,9 +55,9 @@
   const UNIT_ORDERS = ['AUTO', 'TOP', 'BOT', 'JGL', 'OBJ', 'RETREAT'];
   const UNIT_ORDER_META = {
     AUTO:    { lbl: '🤖 자동', cls: 'bg-slate-800 text-slate-200 border-slate-600' },
-    TOP:     { lbl: '⬆️ 탑',   cls: 'bg-sky-900/80 text-sky-200 border-sky-500/60' },
-    BOT:     { lbl: '⬇️ 바텀', cls: 'bg-indigo-900/80 text-indigo-200 border-indigo-500/60' },
-    JGL:     { lbl: '🐺 정글', cls: 'bg-amber-900/80 text-amber-200 border-amber-500/60' },
+    TOP:     { lbl: '⬆️ 상단', cls: 'bg-sky-900/80 text-sky-200 border-sky-500/60' },
+    BOT:     { lbl: '⬇️ 하단', cls: 'bg-indigo-900/80 text-indigo-200 border-indigo-500/60' },
+    JGL:     { lbl: '🐺 캠프', cls: 'bg-amber-900/80 text-amber-200 border-amber-500/60' },
     OBJ:     { lbl: '◈ 옵젝',  cls: 'bg-purple-900/80 text-purple-200 border-purple-500/60' },
     RETREAT: { lbl: '🛡️ 후퇴', cls: 'bg-rose-900/80 text-rose-200 border-rose-500/60' }
   };
@@ -247,20 +247,43 @@
   }
 
   function calcSynergy(heroIds) {
-    const counts = {};
+    const styleCounts = {};
+    const roleCounts = { TANK: 0, BRUISER: 0, MARKSMAN: 0, ASSASSIN: 0, MAGE: 0, HEALER: 0, ENCHANTER: 0 };
     heroIds.forEach(id => {
       const h = window.GAME_DATA.HERO_MAP[id];
-      if (h) counts[h.style] = (counts[h.style] || 0) + 1;
+      if (!h) return;
+      styleCounts[h.style] = (styleCounts[h.style] || 0) + 1;
+      const r = h.role === 'SUPPORT' ? 'HEALER' : h.role;
+      roleCounts[r] = (roleCounts[r] || 0) + 1;
     });
-    for (const [style, cnt] of Object.entries(counts)) {
+
+    const isDreamComp = roleCounts.TANK >= 1 && roleCounts.BRUISER >= 1 && roleCounts.MARKSMAN >= 1 && roleCounts.ASSASSIN >= 1 && roleCounts.HEALER >= 1;
+    const frontCnt = roleCounts.TANK + roleCounts.BRUISER;
+    const dealerCnt = roleCounts.MARKSMAN + roleCounts.ASSASSIN + roleCounts.MAGE;
+    const supCnt = roleCounts.HEALER + roleCounts.ENCHANTER;
+    const isStandardComp = !isDreamComp && frontCnt >= 2 && dealerCnt >= 2 && supCnt >= 1;
+
+    let compMult = 1.0;
+    let compLabel = '';
+    if (isDreamComp) {
+      compMult = 1.06;
+      compLabel = '👑 황금조합(+6%)';
+    } else if (isStandardComp) {
+      compMult = 1.03;
+      compLabel = '⚖️ 정석조합(+3%)';
+    }
+
+    for (const [style, cnt] of Object.entries(styleCounts)) {
       if (cnt >= 3) {
-        if (style === '한타형') return { name: '한타형', desc: '최대 체력 +12%', hpMult: 1.12, atkMult: 1, spdMult: 1 };
-        if (style === '돌진형') return { name: '돌진형', desc: '공격력 +10% · 이속 +8%', hpMult: 1, atkMult: 1.10, spdMult: 1.08 };
-        if (style === '포킹형') return { name: '포킹형', desc: '공격력 +12%', hpMult: 1, atkMult: 1.12, spdMult: 1 };
-        if (style === '운영형') return { name: '운영형', desc: '경험치·구조물 피해 +15%', hpMult: 1.05, atkMult: 1.06, spdMult: 1.05 };
+        if (style === '한타형') return { name: compLabel ? `${compLabel}·한타형` : '한타형', desc: `체력 +${Math.round((1.12 * compMult - 1) * 100)}%`, hpMult: 1.12 * compMult, atkMult: compMult, spdMult: 1 };
+        if (style === '돌진형') return { name: compLabel ? `${compLabel}·돌진형` : '돌진형', desc: `공격 +${Math.round((1.10 * compMult - 1) * 100)}% · 이속 +8%`, hpMult: compMult, atkMult: 1.10 * compMult, spdMult: 1.08 };
+        if (style === '포킹형') return { name: compLabel ? `${compLabel}·포킹형` : '포킹형', desc: `공격 +${Math.round((1.12 * compMult - 1) * 100)}%`, hpMult: compMult, atkMult: 1.12 * compMult, spdMult: 1 };
+        if (style === '운영형') return { name: compLabel ? `${compLabel}·운영형` : '운영형', desc: `공체 +${Math.round((1.06 * compMult - 1) * 100)}% · 이속 +5%`, hpMult: 1.05 * compMult, atkMult: 1.06 * compMult, spdMult: 1.05 };
       }
     }
-    return { name: '밸런스', desc: '기본 능력치 +3%', hpMult: 1.03, atkMult: 1.03, spdMult: 1.02 };
+    if (isDreamComp) return { name: '👑 황금 밸런스', desc: '탱·투·원·근·힐 완벽 조합 (공/체 +6%)', hpMult: 1.06, atkMult: 1.06, spdMult: 1.03 };
+    if (isStandardComp) return { name: '⚖️ 정석 밸런스', desc: '2전열·2딜·1서폿 균형 (공/체 +3%)', hpMult: 1.03, atkMult: 1.03, spdMult: 1.02 };
+    return { name: '자유 조합', desc: '기본 능력치 +1%', hpMult: 1.01, atkMult: 1.01, spdMult: 1.01 };
   }
 
   const BattleEngine = {
@@ -301,7 +324,7 @@
         const mult = ovrFactor * condFactor * mostBonus;
         const maxHp = Math.round(hero.hp * mult * syn.hpMult * tHp);
         const atk = Math.round(hero.atk * mult * syn.atkMult * tAtk);
-        const defaultLane = idx === 0 ? 'top' : (idx === 1 ? 'jgl' : (idx === 2 ? 'mid' : 'bot'));
+        const defaultLane = (idx === 0 || idx === 2) ? 'top' : ((idx === 1 || idx === 3) ? 'bot' : 'roam');
         const hb = activeCfg.homeBlue, hr = activeCfg.homeRed;
         const spawnPtsBlue = [{x:hb.x,y:hb.y-80},{x:hb.x+24,y:hb.y-42},{x:hb.x+32,y:hb.y},{x:hb.x+24,y:hb.y+42},{x:hb.x,y:hb.y+80}];
         const spawnPtsRed  = [{x:hr.x,y:hr.y-80},{x:hr.x-24,y:hr.y-42},{x:hr.x-32,y:hr.y},{x:hr.x-24,y:hr.y+42},{x:hr.x,y:hr.y+80}];
@@ -690,7 +713,9 @@
       u.rCd = u.rMaxCd;
       u.revealTimer = Math.max(u.revealTimer, 2.2);
       const role = u.hero.role;
-      const effColor = role === 'SUPPORT' ? '#4ade80' : (role === 'MAGE' ? (u.hero.id === 'glacia' ? '#38bdf8' : '#f97316') : (u.team === 'blue' ? '#38bdf8' : '#fb7185'));
+      const isHealRole = (role === 'HEALER' || role === 'SUPPORT');
+      const isEnchRole = (role === 'ENCHANTER');
+      const effColor = isHealRole ? '#4ade80' : (isEnchRole ? '#2dd4bf' : (role === 'MAGE' ? (u.hero.id === 'glacia' ? '#38bdf8' : '#f97316') : (u.team === 'blue' ? '#38bdf8' : '#fb7185')));
       s.effects.push({ type: 'ult', x: u.x, y: u.y, r: 64, color: effColor, t: 0.72, maxT: 0.72 });
       s.effects.push({ type: 'ult_burst', x: u.x, y: u.y, r: 74, color: effColor, t: 0.55, maxT: 0.55 });
       s.effects.push({ type: 'callout', x: u.x, y: u.y - 34, text: `⚡ ${u.hero.r.name}!`, color: effColor, t: 1.35, maxT: 1.35 });
@@ -699,13 +724,28 @@
       SFX.ult();
 
       const atkPower = u.atk * (u.jglBuff > 0 ? 1.15 : 1);
-      if (role === 'SUPPORT') {
+      if (isHealRole) {
+        const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
         s.units.filter(a => a.team === u.team && !a.dead).forEach(a => {
-          const hAmt = Math.round(a.maxHp * 0.20);
+          const hAmt = Math.round(a.maxHp * 0.24 * healMult);
           a.hp = Math.min(a.maxHp, a.hp + hAmt);
-          a.shield += Math.round(a.maxHp * 0.14);
+          a.shield += Math.round(a.maxHp * 0.16);
           u.heal += hAmt;
           s.effects.push({ type: 'heal', x: a.x, y: a.y, t: 0.55, maxT: 0.55 });
+        });
+      } else if (isEnchRole) {
+        const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
+        s.units.filter(a => a.team === u.team && !a.dead).forEach(a => {
+          const hAmt = Math.round(a.maxHp * 0.11 * healMult);
+          a.hp = Math.min(a.maxHp, a.hp + hAmt);
+          a.shield += Math.round(a.maxHp * 0.10);
+          u.heal += hAmt;
+          s.effects.push({ type: 'heal', x: a.x, y: a.y, t: 0.55, maxT: 0.55 });
+        });
+        s.units.filter(e => e.team !== u.team && !e.dead && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 115).forEach(e => {
+          this.dealDamage(u, e, atkPower * 1.45, 'hero');
+          e.stun = Math.max(e.stun, 1.15);
+          s.effects.push({ type: 'slash', x: e.x, y: e.y, color: '#2dd4bf', t: 0.35, maxT: 0.35 });
         });
       } else if (role === 'TANK') {
         s.units.filter(a => a.team === u.team && !a.dead && Math.hypot(a.x - u.x, a.y - u.y) < 150).forEach(a => {
@@ -1033,18 +1073,53 @@
 
         const curAtk = u.atk * (u.jglBuff > 0 ? 1.15 : 1);
 
-        // 힐러 자동 치유
-        if (u.hero.role === 'SUPPORT' && u.qCd <= 0) {
+        const uRole = u.hero.role;
+        const isHealer = (uRole === 'HEALER' || uRole === 'SUPPORT');
+        const isEnchanter = (uRole === 'ENCHANTER');
+        const isSupporter = isHealer || isEnchanter;
+
+        // 1) 힐러: 무조건 고효율 치유 전담 + 소량 보호막
+        if (isHealer && u.qCd <= 0) {
           const ally = s.units
-            .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.85)
+            .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.90)
             .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
-          if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 75) {
+          if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 115) {
             const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
-            const healAmt = Math.round((ally.maxHp * 0.16 + curAtk * 1.6) * healMult);
+            const healAmt = Math.round((ally.maxHp * 0.21 + curAtk * 2.15) * healMult);
+            ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
+            ally.shield = Math.min(Math.round(ally.maxHp * 0.25), (ally.shield || 0) + Math.round(ally.maxHp * 0.05));
+            u.heal += healAmt;
+            u.qCd = 3.6;
+            s.effects.push({ type: 'heal', x: ally.x, y: ally.y, t: 0.45, maxT: 0.45 });
+            SFX.skill();
+          }
+        }
+
+        // 2) 지원가: 소량 치유 + 적 영웅 기절 CC기
+        if (isEnchanter && u.qCd <= 0) {
+          const ally = s.units
+            .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.86)
+            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
+          const nearCcEnemy = s.units
+            .filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 75)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+          let usedEnchQ = false;
+          if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 105) {
+            const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
+            const healAmt = Math.round((ally.maxHp * 0.095 + curAtk * 0.95) * healMult);
             ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
             u.heal += healAmt;
+            s.effects.push({ type: 'heal', x: ally.x, y: ally.y, t: 0.42, maxT: 0.42 });
+            usedEnchQ = true;
+          }
+          if (nearCcEnemy) {
+            this.dealDamage(u, nearCcEnemy, curAtk * 1.2, 'hero');
+            nearCcEnemy.stun = Math.max(nearCcEnemy.stun, 0.95);
+            s.effects.push({ type: 'slash', x: nearCcEnemy.x, y: nearCcEnemy.y, color: '#2dd4bf', t: 0.30, maxT: 0.30 });
+            usedEnchQ = true;
+          }
+          if (usedEnchQ) {
             u.qCd = 4.2;
-            s.effects.push({ type: 'heal', x: ally.x, y: ally.y, t: 0.45, maxT: 0.45 });
             SFX.skill();
           }
         }
@@ -1116,56 +1191,119 @@
           targetType = 'boss';
         }
 
-        // 2. 개별 정글 오더 또는 정글러(idx 1) 기본 AI 시 정글 캠프 사냥
-        if (!target && (effectiveOrder === 'JGL' || (effectiveOrder === 'AI' && u.defaultLane === 'jgl' && s.obj.state !== 'active'))) {
-          const aliveCamps = s.camps.filter(c => c.alive).sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y));
-          if (aliveCamps[0]) {
-            target = aliveCamps[0];
-            targetType = 'camp';
-          }
-        }
-
-        // 3. 오브젝트
+        // 2. 오브젝트 활성화 시 웬만하면 5인 전원 집결!
         const wantObj = (effectiveOrder === 'OBJ') || (effectiveOrder === 'AI' && s.obj.state === 'active');
         if (!target && wantObj && s.obj.state === 'active') {
           if (s.map.id === 'shrine' && s.skeletons.length > 0) {
-            const sk = s.skeletons.sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+            const sk = [...s.skeletons].sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
             if (sk) { target = sk; targetType = 'skel'; }
           } else if (s.map.id === 'cursed') {
             const distObj = Math.hypot(ALTAR_X - u.x, ALTAR_Y - u.y);
-            if (distObj > 40) {
+            if (distObj > 42) {
               this.moveToward(u, ALTAR_X, ALTAR_Y, dt);
-              u.status = '오브젝트';
-              const closeEnemy = s.units.find(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 22);
-              if (closeEnemy) { target = closeEnemy; targetType = 'hero'; }
+              u.status = '오브젝트 집결';
+              const closeEnemy = s.units.find(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 26);
+              if (closeEnemy && !isSupporter) { target = closeEnemy; targetType = 'hero'; }
               else continue;
             }
           }
         }
 
-        // 0. 적 화염 드래곤 소환 시 전원 필수 방어! (후퇴 제외 최우선 점사)
-        if (!target && s.boss && s.boss.hp > 0 && s.boss.team !== u.team) {
-          target = s.boss;
-          targetType = 'boss';
+        // 3. 서포터(힐러/지원가) 전용 AI: 힐/지원 전담 + 상황 봐서 상·하단 라인 로밍 지원
+        if (!target && isSupporter && effectiveOrder !== 'JGL') {
+          const teamAllies = s.units.filter(a => a.team === u.team && !a.dead);
+          const nearThreat = s.units
+            .filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) < 130)
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+          const frontGuard = teamAllies
+            .filter(a => a.id !== u.id && (a.hero.role === 'TANK' || a.hero.role === 'BRUISER' || a.idx === 0 || a.idx === 1))
+            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
+
+          // 적과 너무 가까우면 아군 탱커 뒤로 안전 거리 확보
+          if (nearThreat && frontGuard) {
+            const safeX = frontGuard.x + (u.homeX - frontGuard.x) * 0.14;
+            const safeY = frontGuard.y + (u.homeY - frontGuard.y) * 0.14;
+            this.moveToward(u, safeX, safeY, dt);
+            u.status = '후방 지원';
+            continue;
+          }
+
+          // 상황 판단: 수동 탑/바텀 오더 또는 상·하단 라인 중 위급한(체력 낮거나 교전 중인) 라인 지원
+          let assistLane = effectiveOrder === 'TOP' ? 'top' : (effectiveOrder === 'BOT' ? 'bot' : null);
+          if (!assistLane) {
+            const topPair = teamAllies.filter(a => a.idx === 0 || a.idx === 2);
+            const botPair = teamAllies.filter(a => a.idx === 1 || a.idx === 3);
+            const scoreLane = (pair) => {
+              if (!pair.length) return -999;
+              const avgHp = pair.reduce((acc, a) => acc + a.hp / a.maxHp, 0) / pair.length;
+              const fighting = pair.some(a => s.units.some(e => e.team !== u.team && !e.dead && Math.hypot(e.x - a.x, e.y - a.y) < 190)) ? 0.35 : 0;
+              return (1 - avgHp) + fighting;
+            };
+            assistLane = scoreLane(topPair) >= scoreLane(botPair) ? 'top' : 'bot';
+          }
+
+          const laneAnchor = teamAllies.find(a => a.idx === (assistLane === 'top' ? 0 : 1))
+            || teamAllies.find(a => a.idx === (assistLane === 'top' ? 2 : 3))
+            || frontGuard;
+          if (laneAnchor) {
+            const supX = laneAnchor.x + (u.homeX - laneAnchor.x) * 0.12;
+            const supY = laneAnchor.y + (u.homeY - laneAnchor.y) * 0.12;
+            const dSup = Math.hypot(supX - u.x, supY - u.y);
+            if (dSup > 34) {
+              this.moveToward(u, supX, supY, dt);
+              u.status = assistLane === 'top' ? '상단 지원' : '하단 지원';
+              continue;
+            } else {
+              u.status = isHealer ? '치유 대기' : 'CC 견제';
+              if (isEnchanter) {
+                const pokeEnemy = s.units.find(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range);
+                if (pokeEnemy) { target = pokeEnemy; targetType = 'hero'; }
+                else continue;
+              } else {
+                continue;
+              }
+            }
+          }
         }
 
-        // 5. 시야 내 적 영웅 (v5.1 역할군별 타겟팅 + 한타 이니시 / 스플릿 오더 반영)
+        // 4. 개별 캠프 오더 또는 각 라인 탱커·딜러 1쌍이 짬내서 중간 몬스터(캠프) 같이 사냥
+        if (!target && effectiveOrder === 'JGL') {
+          const aliveCamps = [...s.camps].filter(c => c.alive).sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y));
+          if (aliveCamps[0]) { target = aliveCamps[0]; targetType = 'camp'; }
+        }
+        if (!target && effectiveOrder === 'AI' && s.obj.state !== 'active' && (u.defaultLane === 'top' || u.defaultLane === 'bot')) {
+          const myCampId = u.defaultLane === 'top' ? 'camp_top' : 'camp_bot';
+          const myCamp = s.camps.find(c => c.id === myCampId && c.alive);
+          if (myCamp) {
+            const pairIdxs = u.defaultLane === 'top' ? [0, 2] : [1, 3];
+            const pairUnits = s.units.filter(a => a.team === u.team && !a.dead && pairIdxs.includes(a.idx));
+            const pairHealthy = pairUnits.length >= 1 && pairUnits.every(a => a.hp > a.maxHp * 0.54);
+            const enemyNearPair = pairUnits.some(a => s.units.some(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - a.x, e.y - a.y) < 175));
+            const distToCamp = Math.hypot(myCamp.x - u.x, myCamp.y - u.y);
+            if (pairHealthy && !enemyNearPair && distToCamp < 275) {
+              target = myCamp;
+              targetType = 'camp';
+            }
+          }
+        }
+
+        // 5. 시야 내 적 영웅 (역할군별 타겟팅 + 한타 이니시 / 스플릿 오더 반영)
         if (!target) {
           const enemies = s.units.filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e));
           const isFortressEarly = isBlue && s.tactic && s.tactic.key === 'fortress' && s.time < 55;
           const engageDist = effectiveOrder === 'ENGAGE' ? 380
             : (effectiveOrder === 'SPLIT' ? 85
               : (isFortressEarly ? 145
-                : ((effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 115 : 205)));
+                : ((effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 120 : 210)));
           let chosen = null, bestScore = 99999;
           for (const e of enemies) {
             const d = Math.hypot(e.x - u.x, e.y - u.y);
             if (d > engageDist) continue;
             let score = d;
             if (u.hero.role === 'ASSASSIN') {
-              const isSquishy = (e.hero.role === 'MARKSMAN' || e.hero.role === 'MAGE' || e.hero.role === 'SUPPORT');
+              const isSquishy = (e.hero.role === 'MARKSMAN' || e.hero.role === 'MAGE' || e.hero.role === 'HEALER' || e.hero.role === 'ENCHANTER');
               score -= (isSquishy ? 95 : 0) + (1 - e.hp / e.maxHp) * 90;
-            } else if (u.hero.role === 'TANK') {
+            } else if (u.hero.role === 'TANK' || u.hero.role === 'BRUISER') {
               score -= (e.hero.role === 'ASSASSIN' || e.hero.role === 'BRUISER' ? 30 : 0);
             } else if (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE') {
               score -= (1 - e.hp / e.maxHp) * 45;
@@ -1180,7 +1318,7 @@
 
         // 6. 가까운 적 미니언
         if (!target) {
-          let nearM = null, bestM = 140;
+          let nearM = null, bestM = 145;
           for (const em of s.minions) {
             if (em.team !== u.team && em.hp > 0) {
               const d = Math.hypot(em.x - u.x, em.y - u.y);
@@ -1208,22 +1346,38 @@
         }
 
         if (target) {
+          // 딜러(idx 2, 3)가 같은 라인 탱커(idx 0, 1)보다 너무 앞서 포탑으로 돌진하지 않도록 1쌍 호흡 유지
+          if (targetType === 'struct' && (u.idx === 2 || u.idx === 3) && effectiveOrder === 'AI') {
+            const partnerTank = s.units.find(a => a.team === u.team && !a.dead && a.idx === (u.idx - 2));
+            if (partnerTank) {
+              const myDistStruct = Math.hypot(target.x - u.x, target.y - u.y);
+              const tankDistStruct = Math.hypot(target.x - partnerTank.x, target.y - partnerTank.y);
+              if (myDistStruct < tankDistStruct - 24 && tankDistStruct < 260) {
+                const followX = partnerTank.x + (u.homeX - partnerTank.x) * 0.12;
+                const followY = partnerTank.y + (u.homeY - partnerTank.y) * 0.12;
+                this.moveToward(u, followX, followY, dt);
+                u.status = '전열 동행';
+                continue;
+              }
+            }
+          }
+
           const dist = Math.hypot(target.x - u.x, target.y - u.y);
           const effRange = targetType === 'struct' ? u.range + 22 : u.range;
           const canShoot = dist <= effRange && (u.range >= 95 || hasLandLOS(u.x, u.y, target.x, target.y));
           if (!canShoot) {
             const engBoost = (effectiveOrder === 'ENGAGE' && (u.hero.role === 'TANK' || u.hero.role === 'BRUISER' || u.hero.role === 'ASSASSIN')) ? 1.14 : 1.0;
             this.moveToward(u, target.x, target.y, dt * engBoost);
-            u.status = effectiveOrder === 'ENGAGE' ? '이니시' : (effectiveOrder === 'SPLIT' ? '스플릿' : (targetType === 'camp' ? '정글링' : (targetType === 'struct' ? '진격' : '추격')));
+            u.status = effectiveOrder === 'ENGAGE' ? '이니시' : (effectiveOrder === 'SPLIT' ? '스플릿' : (targetType === 'camp' ? '캠프 사냥' : (targetType === 'struct' ? '진격' : '추격')));
           } else {
-            // v5.1 원딜/메이지/힐러 카이팅 (적이 너무 가까이 붙으면 쿨타임 중 뒤로 스텝)
-            if (targetType === 'hero' && (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE' || u.hero.role === 'SUPPORT') && dist < u.range * 0.58 && u.atkCd > 0.14) {
+            // 원거리딜러/메이지/서포터 카이팅 (적이 너무 가까이 붙으면 쿨타임 중 뒤로 스텝)
+            if (targetType === 'hero' && (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE' || isSupporter) && dist < u.range * 0.58 && u.atkCd > 0.14) {
               const kx = u.x + (u.x - target.x) * 0.65;
               const ky = u.y + (u.y - target.y) * 0.65;
               this.moveToward(u, kx, ky, dt * 0.9);
               u.status = '카이팅';
             } else {
-              u.status = targetType === 'camp' ? '정글링' : '교전';
+              u.status = targetType === 'camp' ? '캠프 사냥' : '교전';
             }
             u.revealTimer = Math.max(u.revealTimer, 2.0);
             if (u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
@@ -2072,7 +2226,7 @@
         const kills = Math.max(0, baseK + Math.floor(Math.random() * (h.role === 'SUPPORT' ? 2 : 5)));
         const deaths = Math.max(0, baseD + Math.floor(Math.random() * 3));
         const dmg = Math.round((h.role === 'SUPPORT' ? 4500 : 12000) * (0.7 + Math.random() * 0.8) * (p.player.ovr / 72));
-        const heal = h.role === 'SUPPORT' ? Math.round(14000 * (0.8 + Math.random() * 0.5)) : Math.round(1200 * Math.random());
+        const heal = (h.role === 'HEALER' || h.role === 'SUPPORT') ? Math.round(16500 * (0.8 + Math.random() * 0.5)) : (h.role === 'ENCHANTER' ? Math.round(7500 * (0.8 + Math.random() * 0.5)) : Math.round(1200 * Math.random()));
         return { team, playerName: p.player.name, heroId: h.id, heroName: h.name, kills, deaths, dmg, heal };
       });
 

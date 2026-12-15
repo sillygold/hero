@@ -44,23 +44,221 @@
     return Math.max(900, Math.round((calcTradeValue(p) * 1.05 * disc) / 50) * 50);
   }
 
+  const LEGACY_POS_MAP = {
+    TOP: '탱커1',
+    JGL: '탱커2',
+    MID: '딜러1',
+    ADC: '딜러2',
+    SUP: '서포터'
+  };
+
+  function normalizePosition(pos) {
+    if (D.POSITIONS.includes(pos)) return pos;
+    return LEGACY_POS_MAP[pos] || '딜러1';
+  }
+
+  function getPosAllowedRoles(pos) {
+    const np = normalizePosition(pos);
+    if (np === '탱커1' || np === '탱커2') return ['TANK', 'BRUISER'];
+    if (np === '딜러1' || np === '딜러2') return ['MARKSMAN', 'ASSASSIN', 'MAGE'];
+    if (np === '서포터') return ['HEALER', 'ENCHANTER'];
+    return ['MARKSMAN', 'ASSASSIN', 'MAGE'];
+  }
+
+  function getDefaultPreferRoleForPos(pos) {
+    const np = normalizePosition(pos);
+    if (np === '탱커1') return 'TANK';
+    if (np === '탱커2') return 'BRUISER';
+    if (np === '딜러1') return 'MARKSMAN';
+    if (np === '딜러2') return 'ASSASSIN';
+    return 'HEALER';
+  }
+
+  function rollSpecialtyRoleForPos(pos, explicitPreferRole = null) {
+    if (explicitPreferRole) return explicitPreferRole;
+    const np = normalizePosition(pos);
+    const r = Math.random();
+    if (np === '탱커1' || np === '탱커2') {
+      return r < 0.52 ? 'TANK' : 'BRUISER';
+    }
+    if (np === '딜러1' || np === '딜러2') {
+      if (r < 0.44) return 'MARKSMAN';
+      if (r < 0.80) return 'ASSASSIN';
+      return 'MAGE';
+    }
+    return r < 0.64 ? 'HEALER' : 'ENCHANTER';
+  }
+
+  function generatePositionMostHeroes(pos, explicitPreferRole = null, unlockedIds = null) {
+    const allowed = getPosAllowedRoles(pos);
+    const specRole = rollSpecialtyRoleForPos(pos, explicitPreferRole);
+    const allPool = (Array.isArray(unlockedIds) && unlockedIds.length)
+      ? D.HEROES.filter(h => unlockedIds.includes(h.id))
+      : D.HEROES.filter(h => (D.INITIAL_HERO_IDS || []).includes(h.id));
+    const basePool = allPool.length ? allPool : D.HEROES;
+
+    const specPool = basePool.filter(h => (h.role === 'SUPPORT' ? 'HEALER' : h.role) === specRole);
+    const posPool = basePool.filter(h => allowed.includes(h.role === 'SUPPORT' ? 'HEALER' : h.role));
+
+    const chosen = [];
+    const shuffledSpec = [...specPool].sort(() => Math.random() - 0.5);
+    shuffledSpec.slice(0, 2).forEach(h => chosen.push(h.id));
+
+    if (chosen.length < 2) {
+      const restPos = [...posPool].filter(h => !chosen.includes(h.id)).sort(() => Math.random() - 0.5);
+      restPos.slice(0, 2 - chosen.length).forEach(h => chosen.push(h.id));
+    }
+    if (chosen.length < 2) {
+      const restAll = [...basePool].filter(h => !chosen.includes(h.id)).sort(() => Math.random() - 0.5);
+      restAll.slice(0, 2 - chosen.length).forEach(h => chosen.push(h.id));
+    }
+    return chosen;
+  }
+
+  function getPlayerMostProfile(p) {
+    const heroes = (p && Array.isArray(p.most) ? p.most : []).map(id => D.HERO_MAP[id]).filter(Boolean);
+    const counts = {};
+    heroes.forEach(h => {
+      const r = h.role === 'SUPPORT' ? 'HEALER' : h.role;
+      counts[r] = (counts[r] || 0) + 1;
+    });
+    const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    const primaryRole = sorted[0] ? sorted[0][0] : getDefaultPreferRoleForPos(p ? p.pos : '딜러1');
+    const META = {
+      TANK:      { label: '🛡️ 정통 탱커형', short: '탱커선호', cls: 'bg-blue-500/20 text-blue-300 border-blue-500/40' },
+      BRUISER:   { label: '🪓 돌격 투사형', short: '투사선호', cls: 'bg-orange-500/20 text-orange-300 border-orange-500/40' },
+      MARKSMAN:  { label: '🏹 원딜 선호',   short: '원딜선호', cls: 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40' },
+      ASSASSIN:  { label: '🗡️ 근딜 선호',   short: '근딜선호', cls: 'bg-purple-500/20 text-purple-300 border-purple-500/40' },
+      MAGE:      { label: '🔮 메이지 선호', short: '메이지형', cls: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' },
+      HEALER:    { label: '💚 치유 힐러형', short: '힐러선호', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' },
+      ENCHANTER: { label: '✨ CC 지원가형', short: '지원선호', cls: 'bg-teal-500/20 text-teal-300 border-teal-500/40' }
+    };
+    return {
+      primaryRole,
+      counts,
+      ...(META[primaryRole] || META.MARKSMAN)
+    };
+  }
+
+  function evaluateLineupMostBalance(fivePlayers) {
+    const roles = (fivePlayers || []).slice(0, 5).map(p => getPlayerMostProfile(p).primaryRole);
+    const cnt = { TANK: 0, BRUISER: 0, MARKSMAN: 0, ASSASSIN: 0, MAGE: 0, HEALER: 0, ENCHANTER: 0 };
+    roles.forEach(r => { cnt[r] = (cnt[r] || 0) + 1; });
+    const isDream = cnt.TANK >= 1 && cnt.BRUISER >= 1 && cnt.MARKSMAN >= 1 && cnt.ASSASSIN >= 1 && cnt.HEALER >= 1;
+    const front = cnt.TANK + cnt.BRUISER;
+    const deal = cnt.MARKSMAN + cnt.ASSASSIN + cnt.MAGE;
+    const sup = cnt.HEALER + cnt.ENCHANTER;
+    const warns = [];
+    if (cnt.MARKSMAN >= 2) warns.push('원딜 모스트 중복');
+    if (cnt.ASSASSIN >= 2) warns.push('근딜 모스트 중복');
+    if (cnt.TANK >= 2) warns.push('정통탱커 중복');
+    if (cnt.BRUISER >= 2) warns.push('투사 중복');
+    if (sup === 0) warns.push('서포터 부재');
+    if (isDream) {
+      return {
+        isDream: true,
+        isStandard: true,
+        cnt,
+        warns,
+        badge: '👑 황금 모스트 조합 (탱·투·원·근·힐 · 공/체 +6%)',
+        cls: 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+      };
+    }
+    if (front >= 2 && deal >= 2 && sup >= 1) {
+      return {
+        isDream: false,
+        isStandard: true,
+        cnt,
+        warns,
+        badge: warns.length ? `⚖️ 정석 조합 (+3% · ${warns[0]})` : '⚖️ 정석 모스트 조합 (2전열·2딜·1서폿 · 공/체 +3%)',
+        cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+      };
+    }
+    return {
+      isDream: false,
+      isStandard: false,
+      cnt,
+      warns,
+      badge: `⚠️ 조합 불균형 (${warns[0] || '포지션 점검 필요'})`,
+      cls: 'bg-rose-500/20 text-rose-300 border-rose-400/40'
+    };
+  }
+
+  function selectBalancedStartersFromPool(pool) {
+    if (!Array.isArray(pool) || pool.length <= 5) return [...(pool || [])];
+    const usedIds = new Set();
+    const pickBest = (posFilter, rolePrefs) => {
+      for (const pref of rolePrefs) {
+        const cands = pool
+          .filter(p => !usedIds.has(p.id) && posFilter(p) && getPlayerMostProfile(p).primaryRole === pref)
+          .sort((a, b) => b.ovr - a.ovr);
+        if (cands[0]) {
+          usedIds.add(cands[0].id);
+          return cands[0];
+        }
+      }
+      const fallback = pool
+        .filter(p => !usedIds.has(p.id) && posFilter(p))
+        .sort((a, b) => b.ovr - a.ovr)[0]
+        || pool.filter(p => !usedIds.has(p.id)).sort((a, b) => b.ovr - a.ovr)[0];
+      if (fallback) usedIds.add(fallback.id);
+      return fallback;
+    };
+
+    const isTankPos = (p) => p.pos === '탱커1' || p.pos === '탱커2';
+    const isDealPos = (p) => p.pos === '딜러1' || p.pos === '딜러2';
+    const isSupPos  = (p) => p.pos === '서포터';
+
+    const t1 = pickBest(isTankPos, ['TANK', 'BRUISER']);
+    const t2 = pickBest(isTankPos, ['BRUISER', 'TANK']);
+    const d1 = pickBest(isDealPos, ['MARKSMAN', 'MAGE', 'ASSASSIN']);
+    const d2 = pickBest(isDealPos, ['ASSASSIN', 'MAGE', 'MARKSMAN']);
+    const sp = pickBest(isSupPos,  ['HEALER', 'ENCHANTER']);
+    return [t1, t2, d1, d2, sp].filter(Boolean);
+  }
+
   function getAiTeamNeeds(aiTeam) {
-    const posCounts = { TOP: 0, JGL: 0, MID: 0, ADC: 0, SUP: 0 };
+    const posCounts = { '탱커1': 0, '탱커2': 0, '딜러1': 0, '딜러2': 0, '서포터': 0 };
     const bestByPos = {};
     aiTeam.roster.forEach(p => {
-      posCounts[p.pos] = (posCounts[p.pos] || 0) + 1;
-      if (!bestByPos[p.pos] || p.ovr > bestByPos[p.pos].ovr) bestByPos[p.pos] = p;
+      const np = normalizePosition(p.pos);
+      posCounts[np] = (posCounts[np] || 0) + 1;
+      if (!bestByPos[np] || p.ovr > bestByPos[np].ovr) bestByPos[np] = p;
     });
-    let weakPos = 'TOP';
+    const starters = selectBalancedStartersFromPool(aiTeam.roster);
+    const bal = evaluateLineupMostBalance(starters);
+
+    let weakPos = '탱커1';
     let weakOvr = 999;
-    D.POSITIONS.forEach(pos => {
-      const ov = bestByPos[pos] ? bestByPos[pos].ovr : 50;
+    D.POSITIONS.forEach((pos, idx) => {
+      const sp = starters[idx] || bestByPos[pos];
+      const ov = sp ? sp.ovr : 50;
       if (ov < weakOvr) { weakOvr = ov; weakPos = pos; }
     });
+
+    let wantMostRole = getDefaultPreferRoleForPos(weakPos);
+    if (bal.cnt.MARKSMAN >= 2 && bal.cnt.ASSASSIN === 0) {
+      weakPos = '딜러2';
+      wantMostRole = 'ASSASSIN';
+    } else if (bal.cnt.ASSASSIN >= 2 && bal.cnt.MARKSMAN === 0) {
+      weakPos = '딜러1';
+      wantMostRole = 'MARKSMAN';
+    } else if (bal.cnt.TANK >= 2 && bal.cnt.BRUISER === 0) {
+      weakPos = '탱커2';
+      wantMostRole = 'BRUISER';
+    } else if (bal.cnt.BRUISER >= 2 && bal.cnt.TANK === 0) {
+      weakPos = '탱커1';
+      wantMostRole = 'TANK';
+    } else if (bal.cnt.HEALER === 0) {
+      weakPos = '서포터';
+      wantMostRole = 'HEALER';
+    }
+
     const wantsYouth = aiTeam.style === '스몰마켓' || aiTeam.style === '육성형';
     return {
       weakPos,
       weakOvr,
+      wantMostRole,
       wantsYouth,
       posCounts,
       bestByPos
@@ -154,7 +352,8 @@
     return pick(NICK_SYL_START) + pick(NICK_SYL_MID) + pick(['x', 'z', 'k', 'r', 'n']);
   }
 
-  function createPlayer(namePool, pos, minOvr, maxOvr, ageMin = 18, ageMax = 25, contract = 1) {
+  function createPlayer(namePool, pos, minOvr, maxOvr, ageMin = 18, ageMax = 25, contract = 1, preferRole = null) {
+    const normPos = normalizePosition(pos);
     const name = generateRandomPlayerName(null, namePool);
     const age = rand(ageMin, ageMax);
     const mech = rand(minOvr - 4, maxOvr + 4);
@@ -166,12 +365,12 @@
     const maxMacro = clamp(macro + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), macro, 99);
     const maxTeam = clamp(team + rand(Math.floor(bonusPot * 0.6), bonusPot + 4), team, 99);
     const pot = Math.round((maxMech + maxMacro + maxTeam) / 3);
-    const poolH = (typeof App !== 'undefined' && App.state && App.state.unlockedHeroes) ? D.HEROES.filter(h => App.state.unlockedHeroes.includes(h.id)) : D.HEROES.filter(h => (D.INITIAL_HERO_IDS || []).includes(h.id));
-    const heroIds = [...(poolH.length ? poolH : D.HEROES)].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id);
+    const unlockedIds = (typeof App !== 'undefined' && App.state && App.state.unlockedHeroes) ? App.state.unlockedHeroes : (D.INITIAL_HERO_IDS || []);
+    const heroIds = generatePositionMostHeroes(normPos, preferRole, unlockedIds);
     return {
       id: 'p_' + Math.random().toString(36).slice(2, 9),
       name,
-      pos,
+      pos: normPos,
       age,
       mech: clamp(mech, 45, 99),
       macro: clamp(macro, 45, 99),
@@ -242,27 +441,27 @@
       summary: '최대 체력 +11% · 힐/보호막 +15% (이속 -3%)',
       detail: '아군이 적극적인 한타 이니시와 집결 교전을 펼치며 유지력을 극대화합니다. 탱커·서포터·메이지 한타 조합에 최적.',
       hpMult: 1.11, atkMult: 1.01, spdMult: 0.97, structMult: 1.0, objMult: 1.0, healMult: 1.15, expMult: 1.0, lateAtkMult: 1.0,
-      preferRoles: ['TANK', 'SUPPORT', 'MAGE'], preferStyles: ['한타형']
+      preferRoles: ['TANK', 'HEALER', 'ENCHANTER', 'MAGE'], preferStyles: ['한타형']
     },
     split: {
       key: 'split',
-      name: '🏃 1-3-1 사이드 스플릿',
-      shortName: '🏃 사이드 스플릿',
+      name: '🏃 사이드 라인 압박',
+      shortName: '🏃 사이드 압박',
       badgeCls: 'bg-amber-500/20 text-amber-300 border-amber-400/50',
       summary: '이속 +10% · 구조물 피해 +16% (체력 -3%)',
-      detail: '탑과 바텀 라이너가 교전을 피하고 사이드 포탑 철거를 최우선으로 노립니다. 기동력·브루저·운영형 조합에 최적.',
+      detail: '상단과 하단 1쌍이 교전과 중간 몬스터 사냥을 병행하며 사이드 포탑 철거를 적극 노립니다. 기동력·투사·원거리딜러 조합에 최적.',
       hpMult: 0.97, atkMult: 1.03, spdMult: 1.10, structMult: 1.16, objMult: 1.0, healMult: 1.0, expMult: 1.03, lateAtkMult: 1.0,
       preferRoles: ['BRUISER', 'ASSASSIN', 'MARKSMAN'], preferStyles: ['운영형']
     },
     objective: {
       key: 'objective',
-      name: '◈ 오브젝트 장악',
+      name: '◈ 오브젝트·캠프 장악',
       shortName: '◈ 오브젝트 장악',
       badgeCls: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50',
-      summary: '경험치 +12% · 정글/제단/보스 피해 +22%',
-      detail: '제단·화염 신단·정글 캠프 처치 속도가 빨라지고 오브젝트 출현 시 전원이 최우선 집결해 저주/드래곤 버프를 독점합니다.',
+      summary: '경험치 +12% · 캠프/제단/보스 피해 +22%',
+      detail: '중간 몬스터·중앙 제단·화염 성소 처치 속도가 빨라지고 오브젝트 출현 시 5인 전원이 최우선 집결해 성물/드래곤 버프를 독점합니다.',
       hpMult: 1.02, atkMult: 1.02, spdMult: 1.04, structMult: 1.0, objMult: 1.22, healMult: 1.0, expMult: 1.12, lateAtkMult: 1.0,
-      preferRoles: ['BRUISER', 'MAGE', 'SUPPORT'], preferStyles: ['운영형', '포킹형']
+      preferRoles: ['BRUISER', 'MAGE', 'HEALER', 'ENCHANTER'], preferStyles: ['운영형', '포킹형']
     },
     fortress: {
       key: 'fortress',
@@ -394,6 +593,34 @@
           });
         }
 
+        // 구버전 포지션(TOP/JGL/MID/ADC/SUP) -> 신규 포지션(탱커1/탱커2/딜러1/딜러2/서포터) 및 모스트 자동 정비
+        const migratePlayerList = (list, alignStarters = false) => {
+          if (!Array.isArray(list)) return;
+          list.forEach((p, idx) => {
+            p.pos = normalizePosition(p.pos);
+            const allowed = getPosAllowedRoles(p.pos);
+            const validMost = (p.most || []).filter(id => {
+              const h = D.HERO_MAP[id];
+              if (!h) return false;
+              const r = h.role === 'SUPPORT' ? 'HEALER' : h.role;
+              return allowed.includes(r);
+            });
+            if (validMost.length < 2) {
+              const pref = alignStarters && idx < 5 ? getDefaultPreferRoleForPos(D.POSITIONS[idx]) : null;
+              p.most = generatePositionMostHeroes(p.pos, pref, parsed.unlockedHeroes);
+            } else {
+              p.most = validMost;
+            }
+          });
+        };
+        migratePlayerList(parsed.roster, true);
+        migratePlayerList(parsed.academyRoster, false);
+        migratePlayerList(parsed.faPool, false);
+        (parsed.aiTeams || []).forEach(t => migratePlayerList(t.roster, true));
+        if (parsed.masters && Array.isArray(parsed.masters.intlTeams)) {
+          parsed.masters.intlTeams.forEach(t => migratePlayerList(t.roster, true));
+        }
+
         // 6팀 구버전 세이브 -> 10팀 자동 마이그레이션 & 유망주 보충
         const existingIds = new Set(parsed.aiTeams.map(t => t.id));
         const usedNames = new Set([
@@ -407,7 +634,7 @@
           if (!existingIds.has(t.id)) {
             const tier = idx < 3 ? 'big' : (idx < 7 ? 'mid' : 'small');
             const base = tier === 'big' ? 74 : (tier === 'mid' ? 69 : 65);
-            const members = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, 2));
+            const members = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, 2, getDefaultPreferRoleForPos(pos)));
             const pCnt = tier === 'big' ? rand(3, 4) : (tier === 'mid' ? rand(2, 3) : rand(1, 2));
             for (let k = 0; k < pCnt; k++) members.push(createProspectForTeam(namePool, D.POSITIONS[(idx + k) % 5], tier));
             parsed.aiTeams.push({
@@ -676,9 +903,9 @@
       let academyRoster = [];
       if (preset === 'youth') {
         startMoney = 14000;
-        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 64, 70, 18, 20, 2));
-        roster.push(createPlayer(namePool, 'SUP', 60, 66, 18, 19, 2));
-        ['TOP', 'JGL', 'MID', 'ADC', 'SUP'].forEach(pos => {
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 64, 70, 18, 20, 2, getDefaultPreferRoleForPos(pos)));
+        roster.push(createPlayer(namePool, '서포터', 60, 66, 18, 19, 2, 'ENCHANTER'));
+        D.POSITIONS.forEach(pos => {
           const y = createPlayer(namePool, pos, 59, 65, 18, 19, 2);
           y.maxMech = clamp(Math.max(y.maxMech, rand(89, 97)), y.mech, 99);
           y.maxMacro = clamp(Math.max(y.maxMacro, rand(89, 97)), y.macro, 99);
@@ -689,16 +916,16 @@
         });
       } else if (preset === 'rich') {
         startMoney = 25000;
-        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 65, 71, 19, 23, rand(1, 2)));
-        roster.push(createPlayer(namePool, 'MID', 60, 66, 18, 20, 1));
-        academyRoster.push(createProspectForTeam(namePool, 'TOP', 'mid'));
-        academyRoster.push(createProspectForTeam(namePool, 'ADC', 'mid'));
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 65, 71, 19, 23, rand(1, 2), getDefaultPreferRoleForPos(pos)));
+        roster.push(createPlayer(namePool, '딜러2', 60, 66, 18, 20, 1, 'MAGE'));
+        academyRoster.push(createProspectForTeam(namePool, '탱커2', 'mid'));
+        academyRoster.push(createProspectForTeam(namePool, '딜러1', 'mid'));
       } else {
-        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 68, 75, 19, 24, rand(1, 2)));
-        roster.push(createPlayer(namePool, 'MID', 61, 67, 18, 20, 1));
-        academyRoster.push(createProspectForTeam(namePool, 'TOP', 'big'));
-        academyRoster.push(createProspectForTeam(namePool, 'JGL', 'mid'));
-        academyRoster.push(createProspectForTeam(namePool, 'ADC', 'mid'));
+        roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 68, 75, 19, 24, rand(1, 2), getDefaultPreferRoleForPos(pos)));
+        roster.push(createPlayer(namePool, '딜러2', 61, 67, 18, 20, 1, 'MAGE'));
+        academyRoster.push(createProspectForTeam(namePool, '탱커2', 'big'));
+        academyRoster.push(createProspectForTeam(namePool, '딜러1', 'mid'));
+        academyRoster.push(createProspectForTeam(namePool, '서포터', 'mid'));
       }
 
       const shuffledTemplates = [...D.AI_TEAMS].sort(() => Math.random() - 0.5);
@@ -709,7 +936,7 @@
         const budget = tier === 'big' ? rand(17000, 23000) : (tier === 'mid' ? rand(11500, 15500) : rand(8000, 10800));
         const style = tier === 'big' ? '빅마켓' : (tier === 'mid' ? pick(['미드마켓', '밸런스형']) : pick(['스몰마켓', '육성형']));
         const maxBidRatio = tier === 'big' ? Number((1.25 + Math.random() * 0.15).toFixed(2)) : (tier === 'mid' ? Number((1.08 + Math.random() * 0.12).toFixed(2)) : Number((0.95 + Math.random() * 0.10).toFixed(2)));
-        const starters = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, rand(1, 2)));
+        const starters = D.POSITIONS.map(pos => createPlayer(namePool, pos, base - 3, base + 4, 19, 26, rand(1, 2), getDefaultPreferRoleForPos(pos)));
         const prospectCnt = tier === 'big' ? rand(3, 4) : (tier === 'mid' ? rand(2, 3) : rand(1, 2));
         const prospects = Array.from({ length: prospectCnt }, (_, k) =>
           createProspectForTeam(namePool, D.POSITIONS[(idx + k + rand(0, 4)) % 5], tier)
@@ -913,7 +1140,7 @@
       const applyDelta = (entry, type) => {
         const h = entry.h;
         if (!st.heroPatches[h.id]) st.heroPatches[h.id] = { hp: 0, atk: 0, aspd: 0 };
-        const statType = (h.role === 'TANK' || h.role === 'SUPPORT') ? 'hp' : pick(['atk', 'hp']);
+        const statType = (h.role === 'TANK' || h.role === 'HEALER' || h.role === 'ENCHANTER' || h.role === 'SUPPORT') ? 'hp' : pick(['atk', 'hp']);
         const sign = type === 'buff' ? 1 : -1;
         let before, after, label;
         if (statType === 'hp') {
@@ -1065,18 +1292,7 @@
     },
 
     getAiStarters(aiTeam) {
-      const usedIds = new Set();
-      const starters = D.POSITIONS.map(pos => {
-        const cands = aiTeam.roster.filter(p => p.pos === pos && !usedIds.has(p.id)).sort((a, b) => b.ovr - a.ovr);
-        if (cands[0]) {
-          usedIds.add(cands[0].id);
-          return cands[0];
-        }
-        const fallback = aiTeam.roster.filter(p => !usedIds.has(p.id)).sort((a, b) => b.ovr - a.ovr)[0];
-        if (fallback) usedIds.add(fallback.id);
-        return fallback;
-      }).filter(Boolean);
-      return starters;
+      return selectBalancedStartersFromPool(aiTeam.roster);
     },
 
     getTeamById(id) {
@@ -1702,7 +1918,8 @@
             logs.push(`✨${p.name} 잠재력 돌파(${p.pot})`);
           }
         } else if ((p.most || []).length < 3 && Math.random() < 0.14) {
-          const unlocked = this.getUnlockedHeroes().filter(h => !(p.most || []).includes(h.id));
+          const allowed = getPosAllowedRoles(p.pos);
+          const unlocked = this.getUnlockedHeroes().filter(h => !(p.most || []).includes(h.id) && allowed.includes(h.role === 'SUPPORT' ? 'HEALER' : h.role));
           if (unlocked.length) {
             const nh = pick(unlocked);
             p.most.push(nh.id);
@@ -1870,6 +2087,7 @@
                 <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
                 <span class="text-slate-500">|</span>
                 <span class="text-slate-400">모스트: ${(p.most || []).map(id => `<b class="text-slate-200">${D.HERO_MAP[id] ? D.HERO_MAP[id].name : ''}</b>`).join(', ')}</span>
+                <span class="text-[10px] px-1.5 py-0.2 rounded border font-bold ${getPlayerMostProfile(p).cls}">${getPlayerMostProfile(p).label}</span>
               </div>
               <div class="text-slate-400 whitespace-nowrap">
                 주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b> · 잔여 <b class="${p.contract <= 1 ? 'text-amber-300' : 'text-slate-200'}">${p.contract}시즌</b>
@@ -2015,9 +2233,16 @@
 
         <!-- 주전 로스터 (5인) -->
         <section class="card p-3 space-y-2">
-          <div class="flex items-center justify-between">
-            <h2 class="text-sm font-extrabold text-sky-300">⭐ 주전 로스터 (5인)</h2>
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <h2 class="text-sm font-extrabold text-sky-300">⭐ 주전 로스터 (5인)</h2>
+              ${(() => {
+                const mb = evaluateLineupMostBalance(st.roster.slice(0, 5));
+                return `<span class="text-[10px] px-2 py-0.5 rounded-full border font-extrabold ${mb.cls}">${mb.badge}</span>`;
+              })()}
+            </div>
             <div class="flex items-center gap-2">
+              <button onclick="window.App.autoBalanceLineupByMost()" class="btn px-2 py-0.5 rounded-lg bg-indigo-600/90 hover:bg-indigo-500 text-white text-[10px] font-extrabold whitespace-nowrap">⚡ 모스트 맞춤</button>
               <button onclick="window.App.openPatchNotes()" class="text-[11px] text-cyan-300 hover:underline font-bold">📰 패치노트</button>
               <button onclick="window.App.openHallOfFame()" class="text-[11px] text-amber-300 hover:underline font-bold">🏆 우승기록</button>
               <button onclick="window.App.newGame(true)" class="text-[11px] text-slate-400 hover:text-rose-400">🔄 새 게임</button>
@@ -2159,6 +2384,20 @@
       this.renderAll();
     },
 
+    autoBalanceLineupByMost() {
+      const r = this.state.roster;
+      if (!Array.isArray(r) || r.length < 5) return;
+      const starters = selectBalancedStartersFromPool(r);
+      const starterIds = new Set(starters.map(p => p.id));
+      const bench = r.filter(p => !starterIds.has(p.id));
+      this.state.roster = [...starters, ...bench];
+      this.swapSourceId = null;
+      const mb = evaluateLineupMostBalance(starters);
+      this.save();
+      this.renderAll();
+      this.toast(`⚡ 모스트 기반 주전 배치 완료! ${mb.badge}`);
+    },
+
     // ==================== 선수 상세 모달 (z-[70]) ====================
     findPlayerAnywhere(id) {
       const inRoster = this.state.roster.find(p => p.id === id);
@@ -2239,6 +2478,7 @@
             <div><span class="text-indigo-300 font-extrabold">✦ 히든 특성: ${p.trait}</span> — <span class="text-slate-300">${traitObj.desc}</span></div>
             <div class="flex items-center gap-2 pt-1">
               <span class="text-slate-400">모스트 영웅:</span>
+              <span class="text-[10px] px-1.5 py-0.5 rounded border font-bold ${getPlayerMostProfile(p).cls}">${getPlayerMostProfile(p).label}</span>
               ${(p.most || []).map(id => {
                 const h = D.HERO_MAP[id];
                 return h ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 border border-slate-700 font-bold text-slate-200"><img src="${window.SpriteEngine.getUrl(h.id)}" class="w-4 h-4 pixel-art" />${h.name}</span>` : '';
@@ -2658,6 +2898,7 @@
                     <span class="text-indigo-300 font-semibold">✦ ${p.trait}</span>
                     <span class="text-slate-500">|</span>
                     <span class="text-slate-400">모스트: ${(p.most || []).map(id => `<b class="text-slate-200">${D.HERO_MAP[id] ? D.HERO_MAP[id].name : ''}</b>`).join(', ')}</span>
+                <span class="text-[10px] px-1.5 py-0.2 rounded border font-bold ${getPlayerMostProfile(p).cls}">${getPlayerMostProfile(p).label}</span>
                   </div>
                   <span class="text-slate-400 whitespace-nowrap">이적료 <b class="text-emerald-400">${formatKRW(fee)}</b></span>
                 </div>
@@ -2965,6 +3206,10 @@
         bonusPct += 14;
         bonusTags.push(`🎯 필요 포지션(${needs.weakPos}) +14%`);
       }
+      if (needs.wantMostRole && getPlayerMostProfile(myP).primaryRole === needs.wantMostRole) {
+        bonusPct += 10;
+        bonusTags.push(`⭐ 모스트 보완(${D.ROLES[needs.wantMostRole].name}) +10%`);
+      }
       if (needs.wantsYouth && myP.age <= 21) {
         bonusPct += 8;
         bonusTags.push('🌱 유망주 선호 +8%');
@@ -3249,7 +3494,7 @@
           name, pos, age: rand(19, 23),
           mech, macro, team, ovr, maxMech, maxMacro, maxTeam, pot,
           trait: pick(D.TRAITS).name,
-          most: [...this.getUnlockedHeroes()].sort(() => Math.random() - 0.5).slice(0, 2).map(h => h.id),
+          most: generatePositionMostHeroes(pos, null, this.state.unlockedHeroes),
           cond: 95,
           salary: calcMarketSalary(ovr, pot),
           contract: 2,
@@ -3578,21 +3823,27 @@
     // ==================== 밴픽 조합 시너지 분석 & 경기 상세 리포트 ====================
     analyzeDraftComp(pickIds) {
       const heroes = pickIds.map(id => D.HERO_MAP[id]).filter(Boolean);
-      const roleCnt = { TANK: 0, BRUISER: 0, ASSASSIN: 0, MARKSMAN: 0, SUPPORT: 0, MAGE: 0 };
+      const roleCnt = { TANK: 0, BRUISER: 0, ASSASSIN: 0, MARKSMAN: 0, MAGE: 0, HEALER: 0, ENCHANTER: 0 };
       const styleCnt = {};
       heroes.forEach(h => {
-        roleCnt[h.role] = (roleCnt[h.role] || 0) + 1;
+        const r = h.role === 'SUPPORT' ? 'HEALER' : h.role;
+        roleCnt[r] = (roleCnt[r] || 0) + 1;
         styleCnt[h.style] = (styleCnt[h.style] || 0) + 1;
       });
       const badges = [];
-      const hasFront = (roleCnt.TANK + roleCnt.BRUISER) >= 1;
-      const hasDealer = (roleCnt.MARKSMAN + roleCnt.MAGE + roleCnt.ASSASSIN) >= 2;
-      const hasSup = roleCnt.SUPPORT >= 1;
+      const frontCnt = roleCnt.TANK + roleCnt.BRUISER;
+      const dealerCnt = roleCnt.MARKSMAN + roleCnt.MAGE + roleCnt.ASSASSIN;
+      const supCnt = roleCnt.HEALER + roleCnt.ENCHANTER;
+      const isDream = roleCnt.TANK >= 1 && roleCnt.BRUISER >= 1 && roleCnt.MARKSMAN >= 1 && roleCnt.ASSASSIN >= 1 && roleCnt.HEALER >= 1;
       if (heroes.length >= 3) {
-        if (hasFront && hasDealer && hasSup) badges.push({ t: '⚖️ 황금 밸런스', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' });
-        else {
-          if (!hasFront) badges.push({ t: '⚠️ 앞라인 부족', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' });
-          if (!hasSup) badges.push({ t: '⚠️ 힐러 없음', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' });
+        if (isDream) {
+          badges.push({ t: '👑 황금 밸런스 (탱·투·원·근·힐)', cls: 'bg-amber-500/20 text-amber-300 border-amber-400/50' });
+        } else if (frontCnt >= 2 && dealerCnt >= 2 && supCnt >= 1) {
+          badges.push({ t: '⚖️ 정석 밸런스 (2전열·2딜·1서폿)', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' });
+        } else {
+          if (frontCnt < 1) badges.push({ t: '⚠️ 전열(탱/투) 부족', cls: 'bg-rose-500/20 text-rose-300 border-rose-500/40' });
+          if (supCnt < 1) badges.push({ t: '⚠️ 서포터(힐/지원) 없음', cls: 'bg-amber-500/20 text-amber-300 border-amber-500/40' });
+          if (roleCnt.MARKSMAN >= 2 && roleCnt.ASSASSIN === 0) badges.push({ t: '💡 원딜 중복 (근딜 보완 추천)', cls: 'bg-sky-500/20 text-sky-300 border-sky-500/40' });
         }
       }
       Object.entries(styleCnt).forEach(([st, cnt]) => {
@@ -3879,20 +4130,34 @@
         return pick(avail).id;
       }
       const slotIdx = pickedIds.length;
-      const slotPlayer = (dr && dr.opponent && dr.opponent.roster) ? dr.opponent.roster[slotIdx] : null;
+      const teamRoster = (dr && dr.seq && dr.seq[dr.step] && dr.seq[dr.step].team === 'blue')
+        ? this.state.roster.slice(0, 5)
+        : ((dr && dr.opponent && dr.opponent.roster) ? dr.opponent.roster : []);
+      const slotPlayer = teamRoster[slotIdx] || null;
+      const slotPos = slotPlayer ? normalizePosition(slotPlayer.pos) : D.POSITIONS[slotIdx % 5];
       const slotMost = new Set((slotPlayer && slotPlayer.most) ? slotPlayer.most : []);
       const mapName = dr && dr.map ? dr.map.name : '';
 
-      const haveRoles = new Set(pickedIds.map(id => D.HERO_MAP[id].role));
-      const wantRoles = ['TANK', 'SUPPORT', 'MARKSMAN', 'MAGE', 'BRUISER', 'ASSASSIN'];
-      const need = wantRoles.find(r => !haveRoles.has(r));
-      const rolePool = avail.filter(h => h.role === need);
-      const candPool = rolePool.length ? rolePool : avail;
+      const haveRoles = new Set(pickedIds.map(id => {
+        const r = D.HERO_MAP[id].role;
+        return r === 'SUPPORT' ? 'HEALER' : r;
+      }));
+      let wantRoles = ['TANK', 'BRUISER', 'MARKSMAN', 'ASSASSIN', 'HEALER'];
+      if (slotPos === '탱커1') wantRoles = ['TANK', 'BRUISER'];
+      else if (slotPos === '탱커2') wantRoles = ['BRUISER', 'TANK'];
+      else if (slotPos === '딜러1') wantRoles = ['MARKSMAN', 'MAGE', 'ASSASSIN'];
+      else if (slotPos === '딜러2') wantRoles = ['ASSASSIN', 'MAGE', 'MARKSMAN'];
+      else if (slotPos === '서포터') wantRoles = ['HEALER', 'ENCHANTER'];
+
+      const need = wantRoles.find(r => !haveRoles.has(r)) || wantRoles[0];
+      const rolePool = avail.filter(h => (h.role === 'SUPPORT' ? 'HEALER' : h.role) === need);
+      const posPool = avail.filter(h => wantRoles.includes(h.role === 'SUPPORT' ? 'HEALER' : h.role));
+      const candPool = rolePool.length ? rolePool : (posPool.length ? posPool : avail);
 
       const mostInRole = candPool.filter(h => slotMost.has(h.id));
       if (mostInRole.length && Math.random() < diff.aiMostPickChance) return pick(mostInRole).id;
-      const anyMost = avail.filter(h => slotMost.has(h.id));
-      if (anyMost.length && Math.random() < diff.aiMostPickChance * 0.7) return pick(anyMost).id;
+      const mostInPos = posPool.filter(h => slotMost.has(h.id));
+      if (mostInPos.length && Math.random() < diff.aiMostPickChance * 0.85) return pick(mostInPos).id;
       const mapFit = candPool.filter(h => h.bestMap === mapName);
       if (mapFit.length && Math.random() < 0.6) return pick(mapFit).id;
       return pick(candPool).id;
@@ -4461,7 +4726,7 @@
         const scaledBase = clamp(t.baseOvr + seasonScale, 76, 95);
         return {
           id: t.id, name: t.name, region: t.region, badge: t.badge, style: t.region, budget: 30000,
-          roster: D.POSITIONS.map(pos => createPlayer(namePool, pos, scaledBase - 2, Math.min(98, scaledBase + 3), 20, 25, 2))
+          roster: D.POSITIONS.map(pos => createPlayer(namePool, pos, scaledBase - 2, Math.min(98, scaledBase + 3), 20, 25, 2, getDefaultPreferRoleForPos(pos)))
         };
       });
       const shuffled = [...intlTeams].sort(() => Math.random() - 0.5);
@@ -4908,14 +5173,14 @@
         const needs = getAiTeamNeeds(t);
         const targetPos = needs.weakPos;
         const weakPlayer = needs.bestByPos[targetPos];
-        const faIdx = (st.faPool || []).findIndex(fp => fp.pos === targetPos && fp.ovr >= (weakPlayer ? weakPlayer.ovr + 2 : 68) && t.budget >= calcFaFee(fp));
+        const faIdx = (st.faPool || []).findIndex(fp => fp.pos === targetPos && (!needs.wantMostRole || getPlayerMostProfile(fp).primaryRole === needs.wantMostRole) && fp.ovr >= (weakPlayer ? weakPlayer.ovr + 1 : 68) && t.budget >= calcFaFee(fp));
         if (faIdx >= 0) {
           const signedFa = st.faPool.splice(faIdx, 1)[0];
           t.budget -= calcFaFee(signedFa);
           t.roster.push(signedFa);
         } else if (t.budget >= 3500 && Math.random() < (diff.key === 'legend' ? 0.75 : 0.45)) {
           const minRecruit = Math.min(86, (weakPlayer ? weakPlayer.ovr : 68) + rand(1, 3));
-          const recruit = createPlayer(namePool, targetPos, minRecruit, Math.min(90, minRecruit + 3), 19, 24, 2);
+          const recruit = createPlayer(namePool, targetPos, minRecruit, Math.min(90, minRecruit + 3), 19, 24, 2, needs.wantMostRole);
           t.budget -= 2500;
           t.roster.push(recruit);
         }
