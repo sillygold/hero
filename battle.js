@@ -338,13 +338,16 @@
         const player = entry.player;
         const ovrFactor = 0.72 + (player.ovr / 100) * 0.56;
         const condFactor = 0.85 + (player.cond / 100) * 0.22;
-        const mostBonus = (player.most && player.most.includes(hero.id)) ? 1.08 : 1.0;
-        const tHp = team === 'blue' ? (tactic.hpMult || 1) : 1;
-        const tAtk = team === 'blue' ? ((tactic.atkMult || 1) * (tactic.fitBonus || 1)) : 1;
-        const tSpd = team === 'blue' ? (tactic.spdMult || 1) : 1;
-        const mult = ovrFactor * condFactor * mostBonus;
-        const maxHp = Math.round(hero.hp * mult * syn.hpMult * tHp);
-        const atk = Math.round(hero.atk * mult * syn.atkMult * tAtk);
+        const mastery=window.Mastery.value(player,hero.id);
+        const masteryBonus=window.Mastery.info(mastery).percent;
+        const tHp = team === 'blue' ? (tactic.hpMult || 1) : (config.redPlan?.hp || 1);
+        const tAtk = team === 'blue' ? ((tactic.atkMult || 1) * (tactic.fitBonus || 1)) : (config.redPlan?.atk || 1);
+        const tSpd = team === 'blue' ? (tactic.spdMult || 1) : (config.redPlan?.speed || 1);
+        const mod=Traits.combat(player,hero.role,masteryBonus,picks.map(x=>x.player),config.mode,config.matchKey);
+        const synergy=v=>1+(v-1)*mod.synergy;
+        const mult = ovrFactor * condFactor * (1 + mod.bonus / 100);
+        const maxHp = Math.round(hero.hp * mult * synergy(syn.hpMult) * tHp);
+        const atk = Math.round(hero.atk * mult * synergy(syn.atkMult) * tAtk);
         const defaultLane = (idx === 0 || idx === 2) ? 'top' : ((idx === 1 || idx === 3) ? 'bot' : 'roam');
         const hb = activeCfg.homeBlue, hr = activeCfg.homeRed;
         const spawnPtsBlue = [{x:hb.x,y:hb.y-80},{x:hb.x+24,y:hb.y-42},{x:hb.x+32,y:hb.y},{x:hb.x+24,y:hb.y+42},{x:hb.x,y:hb.y+80}];
@@ -356,7 +359,7 @@
           team,
           idx,
           defaultLane,
-          player,
+          player, mastery, masteryBonus, mod,
           hero,
           x: sp.x,
           y: sp.y,
@@ -369,7 +372,7 @@
           atk,
           aspd: hero.aspd,
           range: hero.range,
-          spd: hero.spd * syn.spdMult * tSpd * 1.15,
+          spd: hero.spd * synergy(syn.spdMult) * tSpd * 1.15,
           atkCd: 0,
           qCd: 2.0 + Math.random() * 1.2,
           rCd: 14,
@@ -416,6 +419,7 @@
         teamName: config.teamName || 'BLUE STORM',
         map: config.map,
         opponent: config.opponent,
+        matchKey: config.matchKey,
         blueSyn,
         redSyn,
         tactic,
@@ -736,7 +740,7 @@
     },
 
     giveShield(u, ally, fraction) {
-      const delta = Math.max(0, Math.min(ally.maxHp*.28-ally.shield,ally.maxHp*fraction));
+      const delta = Math.max(0, Math.min(ally.maxHp*.28-ally.shield,ally.maxHp*fraction*u.mod.shield));
       ally.shield += delta;
       u.granted += delta;
       u.output[u.casting] += delta;
@@ -754,7 +758,7 @@
       u.casts[u.casting]++;
       const mult=u.team==='blue'&&s.tactic?s.tactic.healMult||1:1;
       for(const a of targets){
-        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult)); a.hp+=amt; u.heal+=amt; u.output[u.casting]+=amt;
+        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult*u.mod.heal)); a.hp+=amt; u.heal+=amt; u.output[u.casting]+=amt;
         if(sh) this.giveShield(u,a,sh);
         if(k.hot&&!ult){a.hotTime=3;a.hotSource=u;}
         s.effects.push({type:'heal',x:a.x,y:a.y,t:.45,maxT:.45});
@@ -1044,6 +1048,13 @@
       if (!s || s.finished) return;
       s.time += dt;
 
+      if(s.time>=60&&!s.lateTraits){
+        s.lateTraits=true;
+        for(const u of s.units)if(u.mod.late){
+          u.atk=Math.round(u.atk*(1+u.mod.late/(100+u.mod.bonus)));
+          u.mod.bonus+=u.mod.late;
+        }
+      }
       if (s.tactic && s.tactic.lateAtkMult > 1 && !s.lateScaled && s.time >= 60) {
         s.lateScaled = true;
         s.units.filter(u => u.team === 'blue').forEach(u => {
@@ -1111,7 +1122,7 @@
         u.stealthed = !!(u.bushId && u.revealTimer <= 0);
         u.jglBuff = Math.max(0, u.jglBuff - dt);
 
-        if(u.hotTime>0){const t=Math.min(dt,u.hotTime);const amt=Math.min(u.maxHp-u.hp,u.maxHp*.04*t);u.hp+=amt;u.hotTime-=t;if(u.hotSource){u.hotSource.heal+=amt;u.hotSource.output.q+=amt;}}
+        if(u.hotTime>0){const t=Math.min(dt,u.hotTime);const amt=Math.min(u.maxHp-u.hp,u.maxHp*.04*t*(u.hotSource?.mod.heal||1));u.hp+=amt;u.hotTime-=t;if(u.hotSource){u.hotSource.heal+=amt;u.hotSource.output.q+=amt;}}
         u.shield=Math.min(u.shield||0,u.maxHp*.28);
         if (u.stun > 0) {
           u.stun -= dt;
@@ -1690,8 +1701,8 @@
 
     dealDamage(attacker, target, rawDmg, targetType = 'hero', sourceTeam = null) {
       const s = this.state;
-      let dmg = Math.max(10, Math.round(rawDmg));
-      if(targetType==='hero'){if(target.dead)return;dmg=Math.round(dmg*(1-(target.hero?.damageReduction||0)));}
+      let dmg = Math.max(10, Math.round(rawDmg*(attacker?Traits.damage(attacker):1)));
+      if(targetType==='hero'){if(target.dead)return;dmg=Math.round(dmg*(1-(target.hero?.damageReduction||0))*(target.mod?.guard||1));}
       if (attacker) {
         attacker.dmg += dmg;
         if (attacker.casting) attacker.output[attacker.casting] += Math.min(dmg,Math.max(0,target.hp)+(target.shield||0));
@@ -2276,9 +2287,10 @@
         score: {blue:this.score('blue'), red:this.score('red')},
         map: s.map,
         opponent: s.opponent,
+        matchKey: s.matchKey,
         units: s.units.map(u => ({
           team: u.team,
-          playerName: u.player.name,
+          playerName: u.player.name, playerId:u.player.id, mastery:u.mastery, masteryBonus:u.masteryBonus, combatBonus:u.mod.bonus,
           heroId: u.hero.id,
           heroName: u.hero.name,
           kills: u.kills, assists:u.assists, shield:Math.round(u.granted),

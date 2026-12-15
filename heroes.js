@@ -462,3 +462,27 @@
   SpriteEngine.init();
   window.SpriteEngine = SpriteEngine;
 })();
+
+// v71. Store only the numeric value by hero ID. Grade and combat bonus are derived.
+window.Mastery = (() => {
+  const grades = [
+    [100,'SS',12,0], [90,'S',9,.2], [75,'A',6,.4], [60,'B',3,.6],
+    [40,'C',0,.8], [20,'D',-4,1], [0,'F',-8,1]
+  ].map(([min,grade,percent,rate])=>Object.freeze({min,grade,percent,rate}));
+  function info(value) {
+    return grades.find(g=>value>=g.min) || grades[grades.length-1];
+  }
+  function value(player,id) {
+    // Standalone exhibition battles without a manager roster have neutral stats.
+    return player?.mastery?.[id] ?? 40;
+  }
+  function improve(player,id,points) {
+    if (!window.GAME_DATA.HERO_MAP[id] || !Number.isFinite(points) || points<=0) return 0;
+    const start=player.mastery[id];
+    if (!Number.isFinite(start)) return 0;
+    const next=Math.min(100,Math.round((start+points*info(start).rate)*10)/10);
+    player.mastery[id]=next;
+    return Math.round((next-start)*10)/10;
+  }
+  return Object.freeze({info,value,improve});
+})();
