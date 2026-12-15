@@ -2028,7 +2028,8 @@
         return sum * syn.atkMult * syn.hpMult * bal;
       };
 
-      const bPow = calcPower(config.bluePicks) * (config.expBonus || 1) * (0.92 + Math.random() * 0.16);
+      const analystEdge = 1 + Math.min(0.04, Math.max(0, (config.expBonus || 1) - 1) * 0.12);
+      const bPow = calcPower(config.bluePicks) * analystEdge * (0.92 + Math.random() * 0.16);
       const rPow = calcPower(config.redPicks) * (0.92 + Math.random() * 0.16);
       const win = bPow >= rPow;
       const duration = 85 + Math.floor(Math.random() * 75);
