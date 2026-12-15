@@ -711,6 +711,27 @@
       this.updateHUD();
     },
 
+    supportCast(u, ult) {
+      const s=this.state, k=u.hero.kit;
+      if(!k) return false;
+      const allies=s.units.filter(a=>a.team===u.team&&!a.dead&&Math.hypot(a.x-u.x,a.y-u.y)<=u.range+115).sort((a,b)=>a.hp/a.maxHp-b.hp/b.maxHp);
+      const enemies=s.units.filter(e=>e.team!==u.team&&!e.dead&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+75);
+      const v=ult?k.r:k.q, sh=ult?k.rs:k.qs, n=ult?k.rn:k.qn;
+      const targets=allies.filter(a=>a.hp<a.maxHp*.94 || (sh && a.shield<a.maxHp*.12 && enemies.length)).slice(0,n);
+      if(!ult&&!targets.length) return false;
+      const mult=u.team==='blue'&&s.tactic?s.tactic.healMult||1:1;
+      for(const a of targets){
+        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult)); a.hp+=amt; u.heal+=amt;
+        if(sh) a.shield=Math.min(a.maxHp*.28,(a.shield||0)+a.maxHp*sh);
+        if(k.hot&&!ult){a.hotTime=3;a.hotSource=u;}
+        s.effects.push({type:'heal',x:a.x,y:a.y,t:.45,maxT:.45});
+      }
+      if(ult&&k.cc) enemies.forEach(e=>{e.stun=Math.max(e.stun,k.cc);});
+      if(!ult&&k.drain&&enemies.length) this.dealDamage(u,enemies[0],u.atk,'hero');
+      if(!ult){u.qCd=k.cd;SFX.skill();}
+      return true;
+    },
+
     executeUltimate(u) {
       const s = this.state;
       u.rCd = u.rMaxCd;
@@ -727,29 +748,8 @@
       SFX.ult();
 
       const atkPower = u.atk * (u.jglBuff > 0 ? 1.15 : 1);
-      if (isHealRole) {
-        const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
-        s.units.filter(a => a.team === u.team && !a.dead).forEach(a => {
-          const hAmt = Math.round(a.maxHp * 0.24 * healMult);
-          a.hp = Math.min(a.maxHp, a.hp + hAmt);
-          a.shield += Math.round(a.maxHp * 0.16);
-          u.heal += hAmt;
-          s.effects.push({ type: 'heal', x: a.x, y: a.y, t: 0.55, maxT: 0.55 });
-        });
-      } else if (isEnchRole) {
-        const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
-        s.units.filter(a => a.team === u.team && !a.dead).forEach(a => {
-          const hAmt = Math.round(a.maxHp * 0.11 * healMult);
-          a.hp = Math.min(a.maxHp, a.hp + hAmt);
-          a.shield += Math.round(a.maxHp * 0.10);
-          u.heal += hAmt;
-          s.effects.push({ type: 'heal', x: a.x, y: a.y, t: 0.55, maxT: 0.55 });
-        });
-        s.units.filter(e => e.team !== u.team && !e.dead && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 115).forEach(e => {
-          this.dealDamage(u, e, atkPower * 1.45, 'hero');
-          e.stun = Math.max(e.stun, 1.15);
-          s.effects.push({ type: 'slash', x: e.x, y: e.y, color: '#2dd4bf', t: 0.35, maxT: 0.35 });
-        });
+      if (isHealRole || isEnchRole) {
+        this.supportCast(u, true);
       } else if (role === 'TANK') {
         s.units.filter(a => a.team === u.team && !a.dead && Math.hypot(a.x - u.x, a.y - u.y) < 150).forEach(a => {
           a.shield += Math.round(a.maxHp * 0.24);
@@ -1049,7 +1049,7 @@
           if (u.respawn <= 0) {
             u.dead = false;
             u.hp = u.maxHp;
-            u.shield = 0;
+            u.shield = 0; u.hotTime=0;
             u.x = u.homeX;
             u.y = u.homeY;
             u._path = null;
@@ -1064,6 +1064,8 @@
         u.stealthed = !!(u.bushId && u.revealTimer <= 0);
         u.jglBuff = Math.max(0, u.jglBuff - dt);
 
+        if(u.hotTime>0){const t=Math.min(dt,u.hotTime);const amt=Math.min(u.maxHp-u.hp,u.maxHp*.04*t);u.hp+=amt;u.hotTime-=t;if(u.hotSource)u.hotSource.heal+=amt;}
+        u.shield=Math.min(u.shield||0,u.maxHp*.28);
         if (u.stun > 0) {
           u.stun -= dt;
           u.status = '기절';
@@ -1081,52 +1083,7 @@
         const isEnchanter = (uRole === 'ENCHANTER');
         const isSupporter = isHealer || isEnchanter;
 
-        // 1) 힐러: 무조건 고효율 치유 전담 + 소량 보호막
-        if (isHealer && u.qCd <= 0) {
-          const ally = s.units
-            .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.90)
-            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
-          if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 115) {
-            const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
-            const healAmt = Math.round((ally.maxHp * 0.21 + curAtk * 2.15) * healMult);
-            ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
-            ally.shield = Math.min(Math.round(ally.maxHp * 0.25), (ally.shield || 0) + Math.round(ally.maxHp * 0.05));
-            u.heal += healAmt;
-            u.qCd = 3.6;
-            s.effects.push({ type: 'heal', x: ally.x, y: ally.y, t: 0.45, maxT: 0.45 });
-            SFX.skill();
-          }
-        }
-
-        // 2) 지원가: 소량 치유 + 적 영웅 기절 CC기
-        if (isEnchanter && u.qCd <= 0) {
-          const ally = s.units
-            .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.86)
-            .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
-          const nearCcEnemy = s.units
-            .filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 75)
-            .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
-          let usedEnchQ = false;
-          if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 105) {
-            const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
-            const healAmt = Math.round((ally.maxHp * 0.095 + curAtk * 0.95) * healMult);
-            ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
-            u.heal += healAmt;
-            s.effects.push({ type: 'heal', x: ally.x, y: ally.y, t: 0.42, maxT: 0.42 });
-            usedEnchQ = true;
-          }
-          if (nearCcEnemy) {
-            this.dealDamage(u, nearCcEnemy, curAtk * 1.2, 'hero');
-            nearCcEnemy.stun = Math.max(nearCcEnemy.stun, 0.95);
-            s.effects.push({ type: 'slash', x: nearCcEnemy.x, y: nearCcEnemy.y, color: '#2dd4bf', t: 0.30, maxT: 0.30 });
-            usedEnchQ = true;
-          }
-          if (usedEnchQ) {
-            u.qCd = 4.2;
-            SFX.skill();
-          }
-        }
-
+        if (isSupporter && u.qCd <= 0) this.supportCast(u, false);
         // v5.1 레벨별 특성 각성 (Lv.4 / Lv.7 / Lv.10 도달 시 실전 스탯 자동 강화)
         const teamLv = u.team === 'blue' ? s.blueLv : s.redLv;
         if (!u.talentTier) u.talentTier = 0;
@@ -1155,7 +1112,7 @@
         const autoCastR = (u.team === 'red') || !s.manualUlt;
         if (teamLv >= 4 && u.rCd <= 0 && autoCastR) {
           const nearbyEnemies = s.units.filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 65);
-          if (nearbyEnemies.length >= 1) {
+          if (nearbyEnemies.length >= 1 && (!isSupporter || s.units.some(a=>a.team===u.team&&!a.dead&&a.hp<a.maxHp*.75&&Math.hypot(a.x-u.x,a.y-u.y)<=u.range+115))) {
             this.executeUltimate(u);
           }
         }
@@ -1383,7 +1340,7 @@
               u.status = targetType === 'camp' ? '캠프 사냥' : '교전';
             }
             u.revealTimer = Math.max(u.revealTimer, 2.0);
-            if (u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
+            if (!isSupporter && u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
               u.qCd = 4.6;
               this.dealDamage(u, target, curAtk * 1.75, targetType);
               if (targetType === 'hero' && (u.hero.role === 'TANK' || u.hero.id === 'glacia')) target.stun = Math.max(target.stun, 0.75);

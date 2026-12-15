@@ -661,6 +661,12 @@
           parsed.roster.forEach(p => (p.most || []).forEach(id => { if (D.HERO_MAP[id]) baseSet.add(id); }));
           parsed.unlockedHeroes = [...baseSet];
         }
+        if (!parsed.rolePoolV67) {
+          const ids = new Set(parsed.unlockedHeroes);
+          ['seraphine', 'solaris', 'lumi', 'sylph', 'orion'].forEach(id => ids.add(id));
+          parsed.unlockedHeroes = [...ids];
+          parsed.rolePoolV67 = true;
+        }
         if (!parsed.heroStats) parsed.heroStats = {};
         if (!parsed.heroPatches) parsed.heroPatches = {};
         if (!Array.isArray(parsed.patchNotes)) parsed.patchNotes = [];
@@ -892,6 +898,7 @@
       }
       try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
 
+      this.state = null;
       const teamName = (opts.teamName || 'BLUE STORM').trim() || 'BLUE STORM';
       const preset = opts.preset || 'balanced';
       const difficulty = (opts.difficulty === 'legend') ? 'legend' : 'normal';
@@ -982,6 +989,7 @@
         renewalDoneSeason: 0,
         auctionDoneSeason: 0,
         prizePaidSeason: 0,
+        rolePoolV67: true,
         unlockedHeroes: [...(D.INITIAL_HERO_IDS || D.HEROES.slice(0, 16).map(h => h.id))],
         heroStats: {},
         heroPatches: {},
@@ -1113,7 +1121,10 @@
       const locked = D.HEROES.filter(h => !st.unlockedHeroes.includes(h.id));
       let newHeroId = null;
       if (locked.length > 0) {
-        const nh = pick(locked);
+        const counts = {};
+        this.getUnlockedHeroes().forEach(h => { counts[h.role] = (counts[h.role] || 0) + 1; });
+        const minCount = Math.min(...locked.map(h => counts[h.role] || 0));
+        const nh = pick(locked.filter(h => (counts[h.role] || 0) === minCount));
         st.unlockedHeroes.push(nh.id);
         newHeroId = nh.id;
       }
