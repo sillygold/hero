@@ -113,7 +113,9 @@
   const _bfsQueue = new Int16Array(GRID_W * GRID_H);
   const _DIRS = [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]];
 
-  function findLandPath(sx, sy, tx, ty) {
+  // Grid paths are immutable except for the final sub-cell destination.
+  const routes = new Map();
+  function findLandPath(sx, sy, tx, ty, guard=null) {
     const sPt = snapToLand(sx, sy);
     const tPt = snapToLand(tx, ty);
     const sgx = Math.max(0, Math.min(GRID_W - 1, Math.floor(sPt.x / CELL)));
@@ -125,6 +127,12 @@
     const goalIdx = tgy * GRID_W + tgx;
     if (startIdx === goalIdx) return [{ x: tPt.x, y: tPt.y }];
 
+    const key = ACTIVE_MAP_KEY + (guard ? guard.core.id : '') + ':' + startIdx + ':' + goalIdx;
+    if (routes.has(key)) {
+      const cached = routes.get(key);
+      return cached && cached.concat(tPt);
+    }
+    if (routes.size >= 3000) routes.clear();
     _bfsPrev.fill(-2);
     _bfsPrev[startIdx] = -1;
     let head = 0, tail = 0;
@@ -142,6 +150,7 @@
         if (nx < 1 || nx >= GRID_W - 1 || ny < 1 || ny >= GRID_H - 1) continue;
         const nIdx = ny * GRID_W + nx;
         if (_bfsPrev[nIdx] !== -2 || NAV_GRID[nIdx] === 1) continue;
+        if (guard && (nx*CELL+5-guard.core.x)**2+(ny*CELL+5-guard.core.y)**2 < (guard.radius+2)**2) continue;
         if (dx !== 0 && dy !== 0) {
           if (NAV_GRID[cy * GRID_W + nx] === 1 || NAV_GRID[ny * GRID_W + cx] === 1) continue;
         }
@@ -149,7 +158,7 @@
         _bfsQueue[tail++] = nIdx;
       }
     }
-    if (!found) return null;
+    if (!found) { routes.set(key,null); return null; }
 
     const rev = [];
     let p = goalIdx;
@@ -161,6 +170,7 @@
     }
     rev.reverse();
     if (rev.length) rev[rev.length - 1] = { x: tPt.x, y: tPt.y };
+    routes.set(key,rev.slice(0,-1));
     return rev;
   }
 
@@ -275,10 +285,21 @@
 
     for (const [style, cnt] of Object.entries(styleCounts)) {
       if (cnt >= 3) {
-        if (style === '한타형') return { name: compLabel ? `${compLabel}·한타형` : '한타형', desc: `체력 +${Math.round((1.12 * compMult - 1) * 100)}%`, hpMult: 1.12 * compMult, atkMult: compMult, spdMult: 1 };
-        if (style === '돌진형') return { name: compLabel ? `${compLabel}·돌진형` : '돌진형', desc: `공격 +${Math.round((1.10 * compMult - 1) * 100)}% · 이속 +8%`, hpMult: compMult, atkMult: 1.10 * compMult, spdMult: 1.08 };
-        if (style === '포킹형') return { name: compLabel ? `${compLabel}·포킹형` : '포킹형', desc: `공격 +${Math.round((1.12 * compMult - 1) * 100)}%`, hpMult: compMult, atkMult: 1.12 * compMult, spdMult: 1 };
-        if (style === '운영형') return { name: compLabel ? `${compLabel}·운영형` : '운영형', desc: `공체 +${Math.round((1.06 * compMult - 1) * 100)}% · 이속 +5%`, hpMult: 1.05 * compMult, atkMult: 1.06 * compMult, spdMult: 1.05 };
+        // One style bonus per lineup. Keep the regular/dream composition bonus.
+        const bonuses = {
+          '한타형': [1.06, 1, 1],
+          '돌진형': [1, 1.04, 1.04],
+          '포킹형': [1, 1.05, 1],
+          '운영형': [1.025, 1.025, 1.02]
+        };
+        if (bonuses[style]) {
+          const [hp, atk, spdMult] = bonuses[style];
+          const hpMult = hp * compMult, atkMult = atk * compMult;
+          const desc = [['체력',hpMult],['공격',atkMult],['이속',spdMult]]
+            .filter(([,v])=>v>1)
+            .map(([key,v])=>key+' +'+Math.round((v-1)*100)+'%').join(' · ');
+          return { name: compLabel ? compLabel+'·'+style : style, desc, hpMult, atkMult, spdMult };
+        }
       }
     }
     if (isDreamComp) return { name: '👑 황금 밸런스', desc: '탱·투·원·근·힐 완벽 조합 (공/체 +6%)', hpMult: 1.06, atkMult: 1.06, spdMult: 1.03 };
@@ -343,7 +364,8 @@
           homeY: homePt.y,
           hp: maxHp,
           maxHp,
-          shield: 0,
+          shield: 0, assists: 0, granted: 0, hits: new Map(),
+          casts: {q:0,r:0}, output: {q:0,r:0}, casting:null,
           atk,
           aspd: hero.aspd,
           range: hero.range,
@@ -351,7 +373,7 @@
           atkCd: 0,
           qCd: 2.0 + Math.random() * 1.2,
           rCd: 14,
-          rMaxCd: 15,
+          rMaxCd: hero.rCooldown || 19,
           stun: 0,
           dead: false,
           respawn: 0,
@@ -399,6 +421,8 @@
         tactic,
         lateScaled: false,
         expBonus: (config.expBonus || 1) * (tactic.expMult || 1),
+        captures: { blue: 0, red: 0 },
+        overtime: false, decision: null,
         time: 0,
         speed: 1,
         paused: false,
@@ -711,6 +735,13 @@
       this.updateHUD();
     },
 
+    giveShield(u, ally, fraction) {
+      const delta = Math.max(0, Math.min(ally.maxHp*.28-ally.shield,ally.maxHp*fraction));
+      ally.shield += delta;
+      u.granted += delta;
+      u.output[u.casting] += delta;
+    },
+
     supportCast(u, ult) {
       const s=this.state, k=u.hero.kit;
       if(!k) return false;
@@ -719,15 +750,18 @@
       const v=ult?k.r:k.q, sh=ult?k.rs:k.qs, n=ult?k.rn:k.qn;
       const targets=allies.filter(a=>a.hp<a.maxHp*.94 || (sh && a.shield<a.maxHp*.12 && enemies.length)).slice(0,n);
       if(!ult&&!targets.length) return false;
+      u.casting=ult?'r':'q';
+      u.casts[u.casting]++;
       const mult=u.team==='blue'&&s.tactic?s.tactic.healMult||1:1;
       for(const a of targets){
-        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult)); a.hp+=amt; u.heal+=amt;
-        if(sh) a.shield=Math.min(a.maxHp*.28,(a.shield||0)+a.maxHp*sh);
+        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult)); a.hp+=amt; u.heal+=amt; u.output[u.casting]+=amt;
+        if(sh) this.giveShield(u,a,sh);
         if(k.hot&&!ult){a.hotTime=3;a.hotSource=u;}
         s.effects.push({type:'heal',x:a.x,y:a.y,t:.45,maxT:.45});
       }
       if(ult&&k.cc) enemies.forEach(e=>{e.stun=Math.max(e.stun,k.cc);});
       if(!ult&&k.drain&&enemies.length) this.dealDamage(u,enemies[0],u.atk,'hero');
+      u.casting=null;
       if(!ult){u.qCd=k.cd;SFX.skill();}
       return true;
     },
@@ -750,24 +784,12 @@
       const atkPower = u.atk * (u.jglBuff > 0 ? 1.15 : 1);
       if (isHealRole || isEnchRole) {
         this.supportCast(u, true);
-      } else if (role === 'TANK') {
-        s.units.filter(a => a.team === u.team && !a.dead && Math.hypot(a.x - u.x, a.y - u.y) < 150).forEach(a => {
-          a.shield += Math.round(a.maxHp * 0.24);
-        });
-        s.units.filter(e => e.team !== u.team && !e.dead && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 90).forEach(e => {
-          this.dealDamage(u, e, atkPower * 1.95, 'hero');
-          e.stun = Math.max(e.stun, 1.0);
-        });
       } else {
-        const targets = s.units
-          .filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 100)
-          .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))
-          .slice(0, 3);
-        targets.forEach(e => {
-          this.dealDamage(u, e, atkPower * 2.55, 'hero');
-          s.effects.push({ type: 'ult', x: e.x, y: e.y, r: 30, color: effColor, t: 0.45, maxT: 0.45 });
-          if (u.hero.id === 'glacia' || u.hero.id === 'mordek') e.stun = Math.max(e.stun, 1.1);
-        });
+        const k=u.hero.combat; u.casting='r'; u.casts.r++;
+        if(k.shield) s.units.filter(a=>a.team===u.team&&!a.dead&&Math.hypot(a.x-u.x,a.y-u.y)<150).forEach(a=>this.giveShield(u,a,k.shield));
+        const targets=s.units.filter(e=>e.team!==u.team&&!e.dead&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+100).sort((a,b)=>Math.hypot(a.x-u.x,a.y-u.y)-Math.hypot(b.x-u.x,b.y-u.y)).slice(0,k.rn);
+        for(const e of targets){this.dealDamage(u,e,atkPower*k.r,'hero');e.stun=Math.max(e.stun,k.rcc);}
+        u.casting=null;
       }
     },
 
@@ -813,16 +835,41 @@
     skipBattle() {
       if (!this.state || this.state.finished) return;
       const s = this.state;
-      let guard = 0;
-      while (this.state && !s.finished && guard < 13000) {
-        this.update(1 / 60);
-        guard++;
+      for (let i=0; this.state===s && !s.finished && i<18002; i++) this.update(1/60);
+      if (this.state===s && !s.finished) throw new Error('Battle simulation did not finish');
+    },
+
+    // Compare hostile structure HP actually lost, including minion and boss damage.
+    score(team) {
+      const s = this.state;
+      const score = [0, 0, 0, 0, s.captures[team]];
+      for (const t of s.structures) {
+        if (t.team === team) continue;
+        const damage = t.maxHp - Math.max(0,t.hp);
+        if (t.tier === 3) score[0] += damage;
+        else {
+          if (t.hp <= 0) score[1]++;
+          score[2] += damage;
+        }
       }
-      if (this.state && !s.finished) {
-        const bCore = s.structures.find(t => t.id === 'blue_core');
-        const rCore = s.structures.find(t => t.id === 'red_core');
-        const win = (bCore ? bCore.hp : 0) >= (rCore ? rCore.hp : 0);
-        this.finish(win);
+      for (const u of s.units) if (u.team === team) score[3] += u.kills;
+      return score;
+    },
+
+    resolveClock() {
+      const s = this.state;
+      const blue = this.score('blue'), red = this.score('red');
+      const index = blue.findIndex((value,i) => value !== red[i]);
+      if (index >= 0) {
+        s.decision = ['coreDamage','towers','towerDamage','kills','captures'][index];
+        this.finish(blue[index] > red[index]);
+        return;
+      }
+      s.overtime = true;
+      // Absolute limit also applies to manual retreat and pathological deadlocks.
+      if (s.time >= 300 - 1e-8) {
+        s.decision = 'drawLots';
+        this.finish(Math.random() < 0.5);
       }
     },
 
@@ -1049,7 +1096,7 @@
           if (u.respawn <= 0) {
             u.dead = false;
             u.hp = u.maxHp;
-            u.shield = 0; u.hotTime=0;
+            u.shield = 0; u.hotTime=0; u.retreating=false; u.chasing=false;
             u.x = u.homeX;
             u.y = u.homeY;
             u._path = null;
@@ -1064,7 +1111,7 @@
         u.stealthed = !!(u.bushId && u.revealTimer <= 0);
         u.jglBuff = Math.max(0, u.jglBuff - dt);
 
-        if(u.hotTime>0){const t=Math.min(dt,u.hotTime);const amt=Math.min(u.maxHp-u.hp,u.maxHp*.04*t);u.hp+=amt;u.hotTime-=t;if(u.hotSource)u.hotSource.heal+=amt;}
+        if(u.hotTime>0){const t=Math.min(dt,u.hotTime);const amt=Math.min(u.maxHp-u.hp,u.maxHp*.04*t);u.hp+=amt;u.hotTime-=t;if(u.hotSource){u.hotSource.heal+=amt;u.hotSource.output.q+=amt;}}
         u.shield=Math.min(u.shield||0,u.maxHp*.28);
         if (u.stun > 0) {
           u.stun -= dt;
@@ -1128,7 +1175,10 @@
         }
         const effectiveOrder = isBlue ? (u.unitOrder !== 'AUTO' ? u.unitOrder : (s.order === 'AI' ? tacticalAutoOrder : s.order)) : 'AI';
 
-        if (effectiveOrder === 'RETREAT' || u.hp < u.maxHp * 0.20) {
+        // Status text may change on stun. Keep retreat independent of the label.
+        u.retreating = u.hp < u.maxHp*.20 || (u.retreating && u.hp < u.maxHp*.70);
+        if (effectiveOrder === 'RETREAT' || u.retreating) {
+          u.chasing=false;
           this.moveToward(u, u.homeX, u.homeY, dt);
           if (Math.hypot(u.x - u.homeX, u.y - u.homeY) < 52) {
             u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.24 * dt);
@@ -1159,19 +1209,29 @@
             if (sk) { target = sk; targetType = 'skel'; }
           } else if (s.map.id === 'cursed') {
             const distObj = Math.hypot(ALTAR_X - u.x, ALTAR_Y - u.y);
-            if (distObj > 42) {
+            // Choose one action per tick. Only interrupt the rally for an attack
+            // that can actually land without walking away from the altar.
+            const closeEnemy = !isSupporter && s.units.find(e =>
+              e.team !== u.team && !e.dead && this.canSeeUnit(u.team,e) &&
+              Math.hypot(e.x-u.x,e.y-u.y) <= u.range &&
+              (u.range>=95 || hasLandLOS(u.x,u.y,e.x,e.y)) && !this.siegeGate(u,e.x,e.y));
+            if (closeEnemy) {
+              target = closeEnemy;
+              targetType = 'hero';
+            } else if (distObj > 42) {
               this.moveToward(u, ALTAR_X, ALTAR_Y, dt);
               u.status = '오브젝트 집결';
-              const closeEnemy = s.units.find(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) <= u.range + 26);
-              if (closeEnemy && !isSupporter) { target = closeEnemy; targetType = 'hero'; }
-              else continue;
+              continue;
+            } else if (!s.units.some(e=>e.team!==u.team && !e.dead && Math.hypot(e.x-ALTAR_X,e.y-ALTAR_Y)<62)) {
+              u.status = '제단 점령';
+              continue;
             }
           }
         }
 
         // 3. 서포터(힐러/지원가) 전용 AI: 힐/지원 전담 + 상황 봐서 상·하단 라인 로밍 지원
         if (!target && isSupporter && effectiveOrder !== 'JGL') {
-          const teamAllies = s.units.filter(a => a.team === u.team && !a.dead);
+          const teamAllies = s.units.filter(a => a.team === u.team && a!==u && !a.dead && !a.retreating);
           const nearThreat = s.units
             .filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e) && Math.hypot(e.x - u.x, e.y - u.y) < 130)
             .sort((a, b) => Math.hypot(a.x - u.x, a.y - u.y) - Math.hypot(b.x - u.x, b.y - u.y))[0];
@@ -1259,6 +1319,12 @@
           for (const e of enemies) {
             const d = Math.hypot(e.x - u.x, e.y - u.y);
             if (d > engageDist) continue;
+            if ((d > u.range || (u.range<95 && !hasLandLOS(u.x,u.y,e.x,e.y))) && !(isBlue && blueFocus)) {
+              if (s.time < u.regroupUntil) continue;
+              // Do not follow a fleeing enemy under a live tower during normal AI play.
+              if (effectiveOrder==='AI' && s.structures.some(t=>t.team!==u.team && t.hp>0 &&
+                  Math.hypot(e.x-t.x,e.y-t.y)<t.range && Math.hypot(u.x-t.x,u.y-t.y)>t.range)) continue;
+            }
             let score = d;
             if (u.hero.role === 'ASSASSIN') {
               const isSquishy = (e.hero.role === 'MARKSMAN' || e.hero.role === 'MAGE' || e.hero.role === 'HEALER' || e.hero.role === 'ENCHANTER');
@@ -1275,6 +1341,19 @@
             targetType = 'hero';
           }
         }
+
+        if (targetType==='hero' && !(isBlue && blueFocus) && (Math.hypot(target.x-u.x,target.y-u.y)>u.range || (u.range<95 && !hasLandLOS(u.x,u.y,target.x,target.y)))) {
+          if (!u.chasing) {
+            u.chasing=true; u.chaseStart=s.time; u.chaseX=u.x; u.chaseY=u.y;
+          }
+          const engage=effectiveOrder==='ENGAGE';
+          if (s.time-u.chaseStart >= (engage?3:2) ||
+              Math.hypot(u.x-u.chaseX,u.y-u.chaseY) >= (engage?265:165)) {
+            u.regroupUntil=s.time+2;
+            u.chasing=false;
+            target=null; targetType=null;
+          }
+        } else u.chasing=false;
 
         // 6. 가까운 적 미니언
         if (!target) {
@@ -1305,14 +1384,22 @@
           }
         }
 
+        if(target && targetType!=='struct') {const gate=this.siegeGate(u,target.x,target.y);if(gate){target=gate;targetType='struct';}}
         if (target) {
           // 딜러(idx 2, 3)가 같은 라인 탱커(idx 0, 1)보다 너무 앞서 포탑으로 돌진하지 않도록 1쌍 호흡 유지
-          if (targetType === 'struct' && (u.idx === 2 || u.idx === 3) && effectiveOrder === 'AI') {
+          if (targetType === 'struct' && u.range>=95 && (u.idx === 2 || u.idx === 3) &&
+              effectiveOrder === 'AI' && !(s.time < u.pushUntil)) {
             const partnerTank = s.units.find(a => a.team === u.team && !a.dead && a.idx === (u.idx - 2));
             if (partnerTank) {
               const myDistStruct = Math.hypot(target.x - u.x, target.y - u.y);
               const tankDistStruct = Math.hypot(target.x - partnerTank.x, target.y - partnerTank.y);
-              if (myDistStruct < tankDistStruct - 24 && tankDistStruct < 260) {
+              if (myDistStruct > u.range+22 && myDistStruct < tankDistStruct - 24 && tankDistStruct < 260 && !partnerTank.retreating) {
+                // Bound formation correction even if the partner has stopped moving.
+                if (!u.followSince) u.followSince=s.time;
+                if (s.time-u.followSince>=1) {
+                  u.pushUntil=s.time+3;
+                  u.followSince=0;
+                }
                 const followX = partnerTank.x + (u.homeX - partnerTank.x) * 0.12;
                 const followY = partnerTank.y + (u.homeY - partnerTank.y) * 0.12;
                 this.moveToward(u, followX, followY, dt);
@@ -1341,16 +1428,17 @@
             }
             u.revealTimer = Math.max(u.revealTimer, 2.0);
             if (!isSupporter && u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
-              u.qCd = 4.6;
-              this.dealDamage(u, target, curAtk * 1.75, targetType);
-              if (targetType === 'hero' && (u.hero.role === 'TANK' || u.hero.id === 'glacia')) target.stun = Math.max(target.stun, 0.75);
+              const k=u.hero.combat; u.qCd=k.cd; u.casting='q'; u.casts.q++;
+              this.dealDamage(u,target,curAtk*k.q,targetType);
+              if(targetType==='hero') {target.stun=Math.max(target.stun,k.qcc);const extra=s.units.filter(e=>e!==target&&!e.dead&&e.team!==u.team&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-target.x,e.y-target.y)<85&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+85).slice(0,k.qn-1);for(const e of extra){this.dealDamage(u,e,curAtk*k.q,'hero');e.stun=Math.max(e.stun,k.qcc);}}
+              u.casting=null;
               s.effects.push({ type: 'slash', x: target.x, y: target.y, color: window.GAME_DATA.ROLES[u.hero.role].color, t: 0.28, maxT: 0.28 });
               SFX.skill();
             } else if (u.atkCd <= 0) {
               u.atkCd = 1 / u.aspd;
               const tacStruct = (isBlue && targetType === 'struct' && s.tactic && s.tactic.structMult) ? s.tactic.structMult : 1;
               const tacObj = (isBlue && (targetType === 'camp' || targetType === 'skel' || targetType === 'boss') && s.tactic && s.tactic.objMult) ? s.tactic.objMult : 1;
-              const dmg = curAtk * (targetType === 'struct' ? 0.92 : 1) * tacStruct * tacObj;
+              const dmg = curAtk * (u.hero.basicBonus||1) * (targetType === 'struct' ? 0.92 : 1) * tacStruct * tacObj;
               if (u.range >= 95) {
                 s.projectiles.push({
                   x: u.x, y: u.y - 12, tx: target.x, ty: target.y,
@@ -1412,10 +1500,11 @@
 
       const bCore = s.structures.find(t => t.id === 'blue_core');
       const rCore = s.structures.find(t => t.id === 'red_core');
-      if (rCore.hp <= 0) { this.finish(true); return; }
-      if (bCore.hp <= 0) { this.finish(false); return; }
-      if (s.time >= 210) {
-        this.finish(bCore.hp >= rCore.hp);
+      if ((rCore.hp <= 0) !== (bCore.hp <= 0)) {
+        s.decision = 'core';
+        this.finish(rCore.hp <= 0);
+      } else if (s.time >= 210 - 1e-8 || (rCore.hp <= 0 && bCore.hp <= 0)) {
+        this.resolveClock();
       }
     },
 
@@ -1440,6 +1529,7 @@
           else if (rIn > 0 && bIn === 0) { o.capTeam = 'red'; o.capProg += dt * 34; }
           if (o.capProg >= 100) {
             SFX.obj();
+            s.captures[o.capTeam]++;
             if (o.capTeam === 'blue') o.blueTrib++; else o.redTrib++;
             if (o.blueTrib >= 3 || o.redTrib >= 3) {
               o.state = 'curse';
@@ -1454,11 +1544,12 @@
           if (s.skeletons.length < 5) this.spawnSkeletons(3);
           if (o.blueSkel >= 15 || o.redSkel >= 15) {
             const winTeam = o.blueSkel >= 15 ? 'blue' : 'red';
+            s.captures[winTeam]++;
             s.skeletons = [];
             o.state = 'boss';
             s.boss = {
               team: winTeam, x: ALTAR_X, y: ALTAR_Y,
-              hp: 5800 + s.blueLv * 380, maxHp: 5800 + s.blueLv * 380,
+              hp: 5800 + (winTeam === 'blue' ? s.blueLv : s.redLv) * 380, maxHp: 5800 + (winTeam === 'blue' ? s.blueLv : s.redLv) * 380,
               atk: 360, spd: 78, cd: 0,
               _path: null, _pathTimer: 0, _pathGoalX: 0, _pathGoalY: 0
             };
@@ -1513,19 +1604,51 @@
       }
     },
 
+    // Keep the core exclusion zone fixed until both lane defenses fall.
+    baseGuard(u) {
+      const s=this.state;
+      if (s.guards) return s.guards[u.team];
+      s.guards={};
+      for (const team of ['blue','red']) {
+        const towers=s.structures.filter(t=>t.team!==team&&t.tier<3&&t.hp>0);
+        if (!towers.length) continue;
+        const core=s.structures.find(t=>t.team!==team&&t.tier===3);
+        const radius=Math.min(...s.structures.filter(t=>t.team!==team&&t.tier===2)
+          .map(t=>Math.hypot(t.x-core.x,t.y-core.y)))*.78;
+        const open=towers.filter(t=>!this.isStructureProtected(t));
+        s.guards[team]={core,radius,open};
+      }
+      return s.guards[u.team];
+    },
+
+    siegeGate(u,x,y) {
+      const g=this.baseGuard(u);
+      if(!g || Math.hypot(x-g.core.x,y-g.core.y)>=g.radius) return null;
+      return g.open.find(t=>t.lane===u.defaultLane) || g.open[0];
+    },
     moveToward(u, tx, ty, dt) {
       if (!isLand(u.x, u.y)) {
         const safe = snapToLand(u.x, u.y);
         u.x = safe.x; u.y = safe.y;
       }
 
+      if(u.hero){const gate=this.siegeGate(u,tx,ty);if(gate){tx=gate.x;ty=gate.y;}}
+      const guard=u.hero && this.baseGuard(u);
+      const clear=(x,y)=>{
+        if (guard) {
+          const dx=x-u.x, dy=y-u.y;
+          const t=Math.max(0,Math.min(1,((guard.core.x-u.x)*dx+(guard.core.y-u.y)*dy)/(dx*dx+dy*dy||1)));
+          if (Math.hypot(u.x+dx*t-guard.core.x,u.y+dy*t-guard.core.y)<guard.radius) return false;
+        }
+        return hasLandLOS(u.x,u.y,x,y);
+      };
       let goalX = tx, goalY = ty;
-      if (hasLandLOS(u.x, u.y, tx, ty)) {
+      if (clear(tx,ty)) {
         u._path = null;
       } else {
         const goalMoved = Math.hypot((u._pathGoalX || 0) - tx, (u._pathGoalY || 0) - ty) > 36;
         if (!u._path || u._path.length === 0 || (u._pathTimer <= 0 && goalMoved)) {
-          u._path = findLandPath(u.x, u.y, tx, ty);
+          u._path = findLandPath(u.x, u.y, tx, ty, guard);
           u._pathTimer = 0.25;
           u._pathGoalX = tx;
           u._pathGoalY = ty;
@@ -1537,7 +1660,7 @@
           let bestIdx = 0;
           const maxLook = Math.min(u._path.length - 1, 7);
           for (let i = maxLook; i >= 1; i--) {
-            if (hasLandLOS(u.x, u.y, u._path[i].x, u._path[i].y)) {
+            if (clear(u._path[i].x,u._path[i].y)) {
               bestIdx = i; break;
             }
           }
@@ -1555,11 +1678,12 @@
       const nx = Math.max(18, Math.min(this.state.W - 18, u.x + (dx / d) * step));
       const ny = Math.max(18, Math.min(this.state.H - 18, u.y + (dy / d) * step));
 
+      if (guard && this.siegeGate(u,nx,ny)) { u._path=null; return; }
       if (isLand(nx, ny)) { u.x = nx; u.y = ny; }
-      else if (isLand(nx, u.y)) { u.x = nx; }
-      else if (isLand(u.x, ny)) { u.y = ny; }
+      else if (isLand(nx, u.y) && (!guard || !this.siegeGate(u,nx,u.y))) { u.x = nx; }
+      else if (isLand(u.x, ny) && (!guard || !this.siegeGate(u,u.x,ny))) { u.y = ny; }
       else {
-        u._path = findLandPath(u.x, u.y, tx, ty);
+        u._path = findLandPath(u.x, u.y, tx, ty, guard);
         u._pathTimer = 0.2;
       }
     },
@@ -1567,7 +1691,12 @@
     dealDamage(attacker, target, rawDmg, targetType = 'hero', sourceTeam = null) {
       const s = this.state;
       let dmg = Math.max(10, Math.round(rawDmg));
-      if (attacker) attacker.dmg += dmg;
+      if(targetType==='hero'){if(target.dead)return;dmg=Math.round(dmg*(1-(target.hero?.damageReduction||0)));}
+      if (attacker) {
+        attacker.dmg += dmg;
+        if (attacker.casting) attacker.output[attacker.casting] += Math.min(dmg,Math.max(0,target.hp)+(target.shield||0));
+        if (targetType==='hero') target.hits.set(attacker,s.time);
+      }
       const atkTeam = attacker ? attacker.team : sourceTeam;
 
       if (targetType === 'skel') {
@@ -1610,6 +1739,7 @@
         const wasAlive = target.hp > 0;
         target.hp = Math.max(0, target.hp - dmg);
         if (wasAlive && target.hp <= 0) {
+          s.guards=null;
           s.effects.push({ type: 'ult', x: target.x, y: target.y, r: 44, color: '#f97316', t: 0.65, maxT: 0.65 });
           s.effects.push({ type: 'ult', x: target.x, y: target.y, r: 28, color: '#fde047', t: 0.45, maxT: 0.45 });
           SFX.boom();
@@ -1642,6 +1772,10 @@
         target.hp = 0;
         target.dead = true;
         target.deaths++;
+        for (const [ally,at] of target.hits) {
+          if (attacker && ally!==attacker && ally.team===attacker.team && s.time-at<=8) ally.assists++;
+        }
+        target.hits.clear();
         if (!attacker) target.nonHeroDeaths = (target.nonHeroDeaths || 0) + 1;
         target.respawn = 5 + Math.floor(s.time / 35);
         if (attacker) {
@@ -2059,7 +2193,7 @@
       setTxt('bt-rtow', '🏰' + rTow);
       const mm = String(Math.floor(s.time / 60)).padStart(2, '0');
       const ss = String(Math.floor(s.time % 60)).padStart(2, '0');
-      setTxt('bt-clock', mm + ':' + ss);
+      setTxt('bt-clock', (s.overtime ? '연장 ' : '') + mm + ':' + ss);
 
       const pingHint = document.getElementById('bt-ping-hint');
       if (pingHint) {
@@ -2138,6 +2272,8 @@
       const summary = {
         win,
         duration: Math.round(s.time),
+        decision: s.decision, overtime:s.overtime,
+        score: {blue:this.score('blue'), red:this.score('red')},
         map: s.map,
         opponent: s.opponent,
         units: s.units.map(u => ({
@@ -2145,7 +2281,8 @@
           playerName: u.player.name,
           heroId: u.hero.id,
           heroName: u.hero.name,
-          kills: u.kills,
+          kills: u.kills, assists:u.assists, shield:Math.round(u.granted),
+          q:u.casts.q, r:u.casts.r, qValue:Math.round(u.output.q), rValue:Math.round(u.output.r),
           deaths: u.deaths,
           nonHeroDeaths: u.nonHeroDeaths || 0,
           dmg: Math.round(u.dmg),
@@ -2163,8 +2300,8 @@
       try {
         SFX.enabled = false;
         this.start(config, res => { result = res; }, true);
-        // Same combat update as live play, without rendering or audio.
-        for (let i = 0; this.state && i < 13000; i++) this.update(1 / 60);
+        // Same combat update and end condition as live play.
+        this.skipBattle();
         if (!result) throw new Error('Battle simulation did not finish');
         return result;
       } finally {
