@@ -286,6 +286,7 @@
       BOT_WP = activeCfg.botWp;
       const blueSyn = calcSynergy(config.bluePicks.map(p => p.heroId));
       const redSyn = calcSynergy(config.redPicks.map(p => p.heroId));
+      const tactic = config.tactic || { key: 'balanced', name: '⚖️ 표준 밸런스', hpMult: 1.02, atkMult: 1.02, spdMult: 1.0, structMult: 1.0, objMult: 1.0, healMult: 1.0, expMult: 1.0, lateAtkMult: 1.0, defAura: 0, fitBonus: 1.0 };
 
       // idx 0: TOP, 1: JGL, 2: MID, 3: ADC(BOT), 4: SUP(BOT)
       const makeUnits = (picks, team, syn) => picks.map((entry, idx) => {
@@ -294,9 +295,12 @@
         const ovrFactor = 0.72 + (player.ovr / 100) * 0.56;
         const condFactor = 0.85 + (player.cond / 100) * 0.22;
         const mostBonus = (player.most && player.most.includes(hero.id)) ? 1.08 : 1.0;
+        const tHp = team === 'blue' ? (tactic.hpMult || 1) : 1;
+        const tAtk = team === 'blue' ? ((tactic.atkMult || 1) * (tactic.fitBonus || 1)) : 1;
+        const tSpd = team === 'blue' ? (tactic.spdMult || 1) : 1;
         const mult = ovrFactor * condFactor * mostBonus;
-        const maxHp = Math.round(hero.hp * mult * syn.hpMult);
-        const atk = Math.round(hero.atk * mult * syn.atkMult);
+        const maxHp = Math.round(hero.hp * mult * syn.hpMult * tHp);
+        const atk = Math.round(hero.atk * mult * syn.atkMult * tAtk);
         const defaultLane = idx === 0 ? 'top' : (idx === 1 ? 'jgl' : (idx === 2 ? 'mid' : 'bot'));
         const hb = activeCfg.homeBlue, hr = activeCfg.homeRed;
         const spawnPtsBlue = [{x:hb.x,y:hb.y-80},{x:hb.x+24,y:hb.y-42},{x:hb.x+32,y:hb.y},{x:hb.x+24,y:hb.y+42},{x:hb.x,y:hb.y+80}];
@@ -320,7 +324,7 @@
           atk,
           aspd: hero.aspd,
           range: hero.range,
-          spd: hero.spd * syn.spdMult * 1.15,
+          spd: hero.spd * syn.spdMult * tSpd * 1.15,
           atkCd: 0,
           qCd: 2.0 + Math.random() * 1.2,
           rCd: 14,
@@ -369,7 +373,9 @@
         opponent: config.opponent,
         blueSyn,
         redSyn,
-        expBonus: config.expBonus || 1,
+        tactic,
+        lateScaled: false,
+        expBonus: (config.expBonus || 1) * (tactic.expMult || 1),
         time: 0,
         speed: 1,
         paused: false,
@@ -502,8 +508,9 @@
           <!-- 전장 캔버스 (터치 점사 핑 지원) -->
           <div class="relative rounded-xl overflow-hidden border border-slate-700 bg-[#0d2219]">
             <canvas id="battle-canvas" class="w-full block cursor-crosshair touch-manipulation" style="aspect-ratio:760/680;"></canvas>
-            <div id="bt-syn-badge" class="pointer-events-none absolute bottom-1.5 left-2 px-2 py-0.5 rounded-md bg-slate-950/85 border border-amber-400/40 text-[10px] font-bold text-amber-300">
-              ✨ [${s.blueSyn.name}] ${s.blueSyn.desc}
+            <div id="bt-syn-badge" class="pointer-events-none absolute bottom-1.5 left-2 flex flex-wrap gap-1">
+              <span class="px-2 py-0.5 rounded-md bg-slate-950/85 border border-amber-400/40 text-[10px] font-bold text-amber-300">✨ [${s.blueSyn.name}] ${s.blueSyn.desc}</span>
+              <span class="px-2 py-0.5 rounded-md bg-indigo-950/90 border border-indigo-400/50 text-[10px] font-bold text-indigo-200">${s.tactic.name}</span>
             </div>
             <div id="bt-ping-hint" class="pointer-events-none absolute top-1.5 right-2 px-2 py-0.5 rounded-md bg-slate-950/80 border border-rose-400/40 text-[10px] font-bold text-rose-200">
               🎯 적·포탑 탭 → 점사 지정
@@ -947,6 +954,16 @@
       if (!s || s.finished) return;
       s.time += dt;
 
+      if (s.tactic && s.tactic.lateAtkMult > 1 && !s.lateScaled && s.time >= 60) {
+        s.lateScaled = true;
+        s.units.filter(u => u.team === 'blue').forEach(u => {
+          u.atk = Math.round(u.atk * s.tactic.lateAtkMult);
+          if (!u.dead) {
+            s.effects.push({ type: 'callout', x: u.x, y: u.y - 32, text: '🏰 후반 왕귀 각성!', color: '#fbbf24', t: 1.5, maxT: 1.5 });
+          }
+        });
+      }
+
       if (s.focusTarget) {
         s.focusTarget.timer -= dt;
         if (s.focusTarget.timer <= 0 || !this.resolveFocusTarget()) s.focusTarget = null;
@@ -1022,7 +1039,8 @@
             .filter(a => a.team === u.team && !a.dead && a.hp < a.maxHp * 0.85)
             .sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp))[0];
           if (ally && Math.hypot(ally.x - u.x, ally.y - u.y) <= u.range + 75) {
-            const healAmt = Math.round(ally.maxHp * 0.16 + curAtk * 1.6);
+            const healMult = (u.team === 'blue' && s.tactic && s.tactic.healMult) ? s.tactic.healMult : 1;
+            const healAmt = Math.round((ally.maxHp * 0.16 + curAtk * 1.6) * healMult);
             ally.hp = Math.min(ally.maxHp, ally.hp + healAmt);
             u.heal += healAmt;
             u.qCd = 4.2;
@@ -1064,9 +1082,16 @@
           }
         }
 
-        // 개별 오더 우선 적용 (AUTO면 팀 오더 적용)
+        // 개별 오더 우선 적용 (AUTO면 팀 오더 또는 감독 전술 기본 AI 성향 적용)
         const isBlue = u.team === 'blue';
-        const effectiveOrder = isBlue ? (u.unitOrder !== 'AUTO' ? u.unitOrder : s.order) : 'AI';
+        let tacticalAutoOrder = 'AI';
+        if (isBlue && s.tactic) {
+          if (s.tactic.key === 'teamfight') tacticalAutoOrder = 'ENGAGE';
+          else if (s.tactic.key === 'blitz' && s.time <= 75) tacticalAutoOrder = 'ENGAGE';
+          else if (s.tactic.key === 'split' && (u.idx === 0 || u.idx === 3)) tacticalAutoOrder = 'SPLIT';
+          else if (s.tactic.key === 'objective' && s.obj.state === 'active') tacticalAutoOrder = 'OBJ';
+        }
+        const effectiveOrder = isBlue ? (u.unitOrder !== 'AUTO' ? u.unitOrder : (s.order === 'AI' ? tacticalAutoOrder : s.order)) : 'AI';
 
         if (effectiveOrder === 'RETREAT' || u.hp < u.maxHp * 0.20) {
           this.moveToward(u, u.homeX, u.homeY, dt);
@@ -1127,9 +1152,11 @@
         // 5. 시야 내 적 영웅 (v5.1 역할군별 타겟팅 + 한타 이니시 / 스플릿 오더 반영)
         if (!target) {
           const enemies = s.units.filter(e => e.team !== u.team && !e.dead && this.canSeeUnit(u.team, e));
+          const isFortressEarly = isBlue && s.tactic && s.tactic.key === 'fortress' && s.time < 55;
           const engageDist = effectiveOrder === 'ENGAGE' ? 380
             : (effectiveOrder === 'SPLIT' ? 85
-              : ((effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 115 : 205));
+              : (isFortressEarly ? 145
+                : ((effectiveOrder === 'PUSH' || effectiveOrder === 'TOP' || effectiveOrder === 'BOT') ? 115 : 205)));
           let chosen = null, bestScore = 99999;
           for (const e of enemies) {
             const d = Math.hypot(e.x - u.x, e.y - u.y);
@@ -1207,7 +1234,9 @@
               SFX.skill();
             } else if (u.atkCd <= 0) {
               u.atkCd = 1 / u.aspd;
-              const dmg = curAtk * (targetType === 'struct' ? 0.92 : 1);
+              const tacStruct = (isBlue && targetType === 'struct' && s.tactic && s.tactic.structMult) ? s.tactic.structMult : 1;
+              const tacObj = (isBlue && (targetType === 'camp' || targetType === 'skel' || targetType === 'boss') && s.tactic && s.tactic.objMult) ? s.tactic.objMult : 1;
+              const dmg = curAtk * (targetType === 'struct' ? 0.92 : 1) * tacStruct * tacObj;
               if (u.range >= 95) {
                 s.projectiles.push({
                   x: u.x, y: u.y - 12, tx: target.x, ty: target.y,
@@ -2028,8 +2057,10 @@
         return sum * syn.atkMult * syn.hpMult * bal;
       };
 
+      const tac = config.tactic || { hpMult: 1, atkMult: 1, spdMult: 1, structMult: 1, objMult: 1, fitBonus: 1 };
+      const tacMult = ((tac.hpMult || 1) * 0.42 + (tac.atkMult || 1) * 0.42 + ((tac.spdMult || 1) + (tac.structMult || 1) + (tac.objMult || 1)) / 3 * 0.16) * (tac.fitBonus || 1);
       const analystEdge = 1 + Math.min(0.04, Math.max(0, (config.expBonus || 1) - 1) * 0.12);
-      const bPow = calcPower(config.bluePicks) * analystEdge * (0.92 + Math.random() * 0.16);
+      const bPow = calcPower(config.bluePicks) * analystEdge * tacMult * (0.92 + Math.random() * 0.16);
       const rPow = calcPower(config.redPicks) * (0.92 + Math.random() * 0.16);
       const win = bPow >= rPow;
       const duration = 85 + Math.floor(Math.random() * 75);
