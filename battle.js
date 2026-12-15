@@ -192,14 +192,14 @@
         o.stop(ctx.currentTime + dur);
       } catch (e) {}
     },
-    hit() { this.tone(240 + Math.random() * 120, 0.05, 'square', 0.025); },
-    skill() { this.tone(520, 0.12, 'triangle', 0.05); },
-    ult() { this.tone(330, 0.25, 'sawtooth', 0.06); setTimeout(() => this.tone(660, 0.22, 'triangle', 0.05), 80); },
-    obj() { this.tone(440, 0.18, 'sine', 0.07); setTimeout(() => this.tone(587, 0.22, 'sine', 0.07), 110); },
-    ping() { this.tone(880, 0.08, 'sine', 0.06); setTimeout(() => this.tone(1174, 0.1, 'sine', 0.05), 60); },
-    boom() { this.tone(140, 0.28, 'sawtooth', 0.08); setTimeout(() => this.tone(85, 0.32, 'square', 0.07), 90); },
-    win() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.2, 'triangle', 0.07), i * 90)); },
-    lose() { [392, 349, 311, 261].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'sawtooth', 0.05), i * 110)); }
+    hit() { if (!this.enabled) return; this.tone(240 + Math.random() * 120, 0.05, 'square', 0.025); },
+    skill() { if (!this.enabled) return; this.tone(520, 0.12, 'triangle', 0.05); },
+    ult() { if (!this.enabled) return; this.tone(330, 0.25, 'sawtooth', 0.06); setTimeout(() => this.tone(660, 0.22, 'triangle', 0.05), 80); },
+    obj() { if (!this.enabled) return; this.tone(440, 0.18, 'sine', 0.07); setTimeout(() => this.tone(587, 0.22, 'sine', 0.07), 110); },
+    ping() { if (!this.enabled) return; this.tone(880, 0.08, 'sine', 0.06); setTimeout(() => this.tone(1174, 0.1, 'sine', 0.05), 60); },
+    boom() { if (!this.enabled) return; this.tone(140, 0.28, 'sawtooth', 0.08); setTimeout(() => this.tone(85, 0.32, 'square', 0.07), 90); },
+    win() { if (!this.enabled) return; [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.2, 'triangle', 0.07), i * 90)); },
+    lose() { if (!this.enabled) return; [392, 349, 311, 261].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'sawtooth', 0.05), i * 110)); }
   };
 
   function drawRoleEmblem(ctx, x, y, r, roleKey) {
@@ -293,7 +293,7 @@
     onFinish: null,
     _minionSeq: 1,
 
-    start(config, onFinish) {
+    start(config, onFinish, headless = false) {
       this.stop();
       this.onFinish = onFinish;
       this._minionSeq = 1;
@@ -439,18 +439,21 @@
         uiTick: 0
       };
 
+      if (headless) return;
       this.renderScreenShell();
       this.setupCanvas();
       this.lastTs = performance.now();
+      let accumulator = 0;
       const loop = (ts) => {
         if (!this.state || this.state.finished) return;
         const rawDt = Math.min(0.05, (ts - this.lastTs) / 1000);
         this.lastTs = ts;
         if (!this.state.paused) {
-          const steps = this.state.speed;
-          for (let s = 0; s < steps; s++) {
+          accumulator += rawDt * this.state.speed;
+          while (accumulator >= 1 / 60) {
             if (!this.state || this.state.finished) return;
-            this.update(rawDt);
+            accumulator -= 1 / 60;
+            this.update(1 / 60);
           }
         }
         if (!this.state || this.state.finished) return;
@@ -811,8 +814,8 @@
       if (!this.state || this.state.finished) return;
       const s = this.state;
       let guard = 0;
-      while (this.state && !s.finished && guard < 2600) {
-        this.update(0.12);
+      while (this.state && !s.finished && guard < 13000) {
+        this.update(1 / 60);
         guard++;
       }
       if (this.state && !s.finished) {
@@ -1682,6 +1685,7 @@
         target.hp = 0;
         target.dead = true;
         target.deaths++;
+        if (!attacker) target.nonHeroDeaths = (target.nonHeroDeaths || 0) + 1;
         target.respawn = 5 + Math.floor(s.time / 35);
         if (attacker) {
           attacker.kills++;
@@ -2186,6 +2190,7 @@
           heroName: u.hero.name,
           kills: u.kills,
           deaths: u.deaths,
+          nonHeroDeaths: u.nonHeroDeaths || 0,
           dmg: Math.round(u.dmg),
           heal: Math.round(u.heal)
         }))
@@ -2196,50 +2201,19 @@
     },
 
     simulateInstantMatch(config) {
-      const calcPower = (picks) => {
-        const syn = calcSynergy(picks.map(p => p.heroId));
-        let sum = 0;
-        const roles = new Set();
-        picks.forEach(p => {
-          const h = window.GAME_DATA.HERO_MAP[p.heroId];
-          roles.add(h.role);
-          const most = (p.player.most && p.player.most.includes(h.id)) ? 1.08 : 1.0;
-          const cond = 0.85 + (p.player.cond / 100) * 0.22;
-          sum += p.player.ovr * most * cond;
-        });
-        const bal = roles.size >= 4 ? 1.06 : 0.98;
-        return sum * syn.atkMult * syn.hpMult * bal;
-      };
-
-      const tac = config.tactic || { hpMult: 1, atkMult: 1, spdMult: 1, structMult: 1, objMult: 1, fitBonus: 1 };
-      const tacMult = ((tac.hpMult || 1) * 0.42 + (tac.atkMult || 1) * 0.42 + ((tac.spdMult || 1) + (tac.structMult || 1) + (tac.objMult || 1)) / 3 * 0.16) * (tac.fitBonus || 1);
-      const analystEdge = 1 + Math.min(0.04, Math.max(0, (config.expBonus || 1) - 1) * 0.12);
-      const bPow = calcPower(config.bluePicks) * analystEdge * tacMult * (0.92 + Math.random() * 0.16);
-      const rPow = calcPower(config.redPicks) * (0.92 + Math.random() * 0.16);
-      const win = bPow >= rPow;
-      const duration = 85 + Math.floor(Math.random() * 75);
-
-      const mkStats = (picks, team, isWin) => picks.map(p => {
-        const h = window.GAME_DATA.HERO_MAP[p.heroId];
-        const baseK = isWin ? 3 : 1;
-        const baseD = isWin ? 1 : 3;
-        const kills = Math.max(0, baseK + Math.floor(Math.random() * (h.role === 'SUPPORT' ? 2 : 5)));
-        const deaths = Math.max(0, baseD + Math.floor(Math.random() * 3));
-        const dmg = Math.round((h.role === 'SUPPORT' ? 4500 : 12000) * (0.7 + Math.random() * 0.8) * (p.player.ovr / 72));
-        const heal = (h.role === 'HEALER' || h.role === 'SUPPORT') ? Math.round(16500 * (0.8 + Math.random() * 0.5)) : (h.role === 'ENCHANTER' ? Math.round(7500 * (0.8 + Math.random() * 0.5)) : Math.round(1200 * Math.random()));
-        return { team, playerName: p.player.name, heroId: h.id, heroName: h.name, kills, deaths, dmg, heal };
-      });
-
-      return {
-        win,
-        duration,
-        map: config.map,
-        opponent: config.opponent,
-        units: [
-          ...mkStats(config.bluePicks, 'blue', win),
-          ...mkStats(config.redPicks, 'red', !win)
-        ]
-      };
+      const sound = SFX.enabled;
+      let result;
+      try {
+        SFX.enabled = false;
+        this.start(config, res => { result = res; }, true);
+        // Same combat update as live play, without rendering or audio.
+        for (let i = 0; this.state && i < 13000; i++) this.update(1 / 60);
+        if (!result) throw new Error('Battle simulation did not finish');
+        return result;
+      } finally {
+        this.stop();
+        SFX.enabled = sound;
+      }
     }
   };
 

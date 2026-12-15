@@ -1546,7 +1546,7 @@
       const spExtraBonus = isWin ? ((sp.fanBonus || 0) * Math.floor(fanBase / 100) + ((st.winStreak || 0) >= 1 ? (sp.streakBonus || 0) : 0)) : 0;
       const starBonus = isWin ? st.roster.slice(0, 5).filter(p => p.trait === '인기 스타').length * 150 : 0;
       const nextStreak = isWin ? (st.winStreak || 0) + 1 : 0;
-      const streakBonus = (isWin && nextStreak >= 2) ? nextStreak * 150 : 0;
+      const streakBonus = (isWin && nextStreak >= 2) ? Math.min(nextStreak, 5) * 150 : 0;
       const mvpBonus = (isWin && hasMvp) ? 150 : 0;
       const diff = this.getDiffConfig();
       const firstTeamSalary = st.roster.reduce((a, p) => a + p.salary, 0);
@@ -1597,13 +1597,13 @@
       }
       const mktLv = st.facilities.marketing || 1;
       if (type === 'stream') {
-        const gain = Math.round(((350 + (st.fanBase || 100) * 2.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+        const gain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
         st.money += gain;
-        st.fanBase = clamp((st.fanBase || 100) + 8, 50, 500);
+        st.fanBase = clamp((st.fanBase || 100) + 8, 50, this.getFacilityCampusTier().fanCap);
         st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - 5, 40, 100); });
         this.toast(`📺 팬미팅/방송 대성공! +${formatKRW(gain)} · 팬덤 +8 (주전 컨디션 -5)`);
       } else if (type === 'promo') {
-        const gain = 400 + (mktLv - 1) * 90;
+        const gain = 500 + (mktLv - 1) * 90;
         st.money += gain;
         st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - 3, 40, 100); });
         this.toast(`🤝 스폰서 원데이 행사 완료! +${formatKRW(gain)} (주전 컨디션 -3)`);
@@ -2025,8 +2025,8 @@
       const winInc = this.calcWeeklyIncomeBreakdown(true, false);
       const actDone = st.activityDoneWeek === this.getWeekKey();
       const mktLv = st.facilities.marketing || 1;
-      const streamGain = Math.round(((350 + (st.fanBase || 100) * 2.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
-      const promoGain = 400 + (mktLv - 1) * 90;
+      const streamGain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+      const promoGain = 500 + (mktLv - 1) * 90;
       const isTW = this.isTransferWindow();
       const renewalDone = st.renewalDoneSeason === st.season;
 
@@ -3865,12 +3865,13 @@
         const list = units.filter(u => u.team === teamKey);
         const totK = list.reduce((s, u) => s + (u.kills || 0), 0);
         const totD = list.reduce((s, u) => s + (u.deaths || 0), 0);
+        const nonHeroDeaths = list.reduce((s, u) => s + (u.nonHeroDeaths || 0), 0);
         const totDmg = list.reduce((s, u) => s + (u.dmg || 0), 0);
         return `
           <div class="space-y-1.5">
             <div class="flex items-center justify-between text-[11px] font-extrabold ${colorCls}">
               <span>${title}</span>
-              <span>${totK}킬 ${totD}데스 · 총 딜량 ${Math.round(totDmg).toLocaleString()}</span>
+              <span>${totK}킬 ${totD}데스${nonHeroDeaths ? ` (비영웅 사망 ${nonHeroDeaths})` : ''} · 총 딜량 ${Math.round(totDmg).toLocaleString()}</span>
             </div>
             ${list.map(u => {
               const hid = u.heroId || (D.HEROES.find(h => h.name === u.heroName) || {}).id;
@@ -3917,7 +3918,7 @@
     },
 
     // ==================== 수동 2밴 5픽 밴픽 ====================
-    startDraft() {
+    startDraft(silent = false) {
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
       const map = this.getSeriesMap(cur.mode, cur.gameNum || 1);
@@ -3946,8 +3947,7 @@
         redPicks: [],
         selectedHero: null
       };
-      this.showScreen('draft');
-      this.renderDraft();
+      if (!silent) { this.showScreen('draft'); this.renderDraft(); }
     },
 
     renderDraft() {
@@ -4124,7 +4124,8 @@
       const diff = this.getDiffConfig();
       const dr = this.draft;
       if (type === 'ban') {
-        const myMostIds = new Set(this.state.roster.slice(0, 5).flatMap(p => p.most || []));
+        const targetRoster = dr.seq[dr.step].team === 'blue' ? dr.opponent.roster : this.state.roster.slice(0, 5);
+        const myMostIds = new Set(targetRoster.flatMap(p => p.most || []));
         const targetPool = avail.filter(h => myMostIds.has(h.id));
         if (targetPool.length && Math.random() < diff.aiTargetBanChance) return pick(targetPool).id;
         return pick(avail).id;
@@ -4169,7 +4170,7 @@
       const turn = dr.seq[dr.step];
       if (turn.team !== 'red') return;
       setTimeout(() => {
-        if (!this.draft || this.draft.step >= this.draft.seq.length) return;
+        if (this.draft !== dr || dr.step >= dr.seq.length || dr.seq[dr.step].team !== 'red') return;
         const used = new Set([...dr.blueBans, ...dr.redBans, ...dr.bluePicks, ...dr.redPicks]);
         const hid = this.pickAiHero(turn.type, dr.redPicks, used);
         if (turn.type === 'ban') dr.redBans.push(hid);
@@ -4180,7 +4181,7 @@
       }, 350);
     },
 
-    autoCompleteDraft() {
+    autoCompleteDraft(silent = false) {
       const dr = this.draft;
       if (!dr) return;
       while (dr.step < dr.seq.length) {
@@ -4196,7 +4197,7 @@
         dr.step++;
       }
       dr.selectedHero = null;
-      this.renderDraft();
+      if (!silent) this.renderDraft();
     },
 
     buildBattleConfig() {
@@ -4248,10 +4249,10 @@
     },
 
     // ==================== 경기 결과 처리 (정규 / 플레이오프 / 국제 마스터즈) ====================
-    handleMatchComplete(res) {
-      this.recordHeroMatchStats(res);
+    handleMatchComplete(res, silent = false) {
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
+      this.recordHeroMatchStats(res);
       if (cur.mode === 'playoff') { this.handlePlayoffMatch(res, cur); return; }
       if (cur.mode === 'masters') { this.handleMastersMatch(res, cur); return; }
 
@@ -4346,6 +4347,7 @@
       const regularOver = st.week > REG_WEEKS;
       const newOffer = !regularOver ? this.generateIncomingTradeOffer(false) : null;
       this.save();
+      if (silent) return;
       this.showScreen('lobby');
       this.renderAll();
 
@@ -4404,25 +4406,11 @@
         return;
       }
       while (st.week <= REG_WEEKS) {
-        const cur = this.getCurrentWeekMatch();
-        if (!cur) break;
-        const myOvr = st.roster.slice(0, 5).reduce((a, p) => a + p.ovr, 0);
-        const oppOvr = cur.opponent.roster.reduce((a, p) => a + p.ovr, 0);
-        const win = myOvr + rand(-14, 14) >= oppOvr;
-        if (win) { st.wins++; cur.myMatch.winner = 'player'; st.aiTeams.find(t => t.id === cur.opponent.id).losses++; }
-        else { st.losses++; cur.myMatch.winner = cur.opponent.id; st.aiTeams.find(t => t.id === cur.opponent.id).wins++; }
-        cur.weekMatches.forEach(m => {
-          if (m === cur.myMatch) return;
-          const ta = st.aiTeams.find(t => t.id === m.a);
-          const tb = st.aiTeams.find(t => t.id === m.b);
-          const w = this.getAiStarters(ta).reduce((s, p) => s + p.ovr, 0) + rand(-12, 12) >= this.getAiStarters(tb).reduce((s, p) => s + p.ovr, 0);
-          if (w) { ta.wins++; tb.losses++; m.winner = ta.id; } else { tb.wins++; ta.losses++; m.winner = tb.id; }
-        });
-        const fin = this.calcWeeklyIncomeBreakdown(win, win);
-        st.money += fin.net;
-        this.processAiWeeklyGrowth();
-        this.runAcademyWeeklyMatches();
-        st.week++;
+        if (!this.getCurrentWeekMatch()) break;
+        this.startDraft(true);
+        this.autoCompleteDraft(true);
+        const res = window.BattleEngine.simulateInstantMatch(this.buildBattleConfig());
+        this.handleMatchComplete(res, true);
       }
       this.save();
       this.renderAll();
@@ -5184,8 +5172,19 @@
           t.budget -= 2500;
           t.roster.push(recruit);
         }
+        // Preserve the balanced starting five, then keep the two best reserves.
+        const starters = this.getAiStarters(t);
+        const ids = new Set(starters.map(p => p.id));
+        const reserves = t.roster.filter(p => !ids.has(p.id)).sort((a,b) => b.ovr-a.ovr || b.pot-a.pot);
+        t.roster = [...starters, ...reserves.slice(0, 2)];
+        for (const p of reserves.slice(2)) {
+          if (st.faPool.length >= 14) break;
+          p.scouted = false;
+          st.faPool.push(p);
+        }
       });
 
+      st.winStreak = 0;
       st.season++;
       st.week = 1;
       st.phase = 'regular';
