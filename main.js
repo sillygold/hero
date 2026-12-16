@@ -1,6 +1,8 @@
-// main.js - v6.4 아카데미 2군 시스템(1군 7명 + 2군 7명 자동 경기/경험치/콜업) 및 감독 전술 6종
+// Heroes Arena Manager v7.5 · League, development and club management
 (function () {
   const D = window.GAME_DATA;
+  const C=window.Club;
+  const H=window.History74, S75=window.Strategy75;
   const SAVE_KEY = 'heroes_arena_manager_v2';
   const REG_WEEKS = 9; // 10개 구단 싱글 라운드로빈 9주
 
@@ -16,7 +18,7 @@
     HEALER:['MAGE'], ENCHANTER:['ASSASSIN','BRUISER']
   };
   function allPlayers(st) {
-    return [...st.roster, ...(st.academyRoster||[]), ...(st.faPool||[]),
+    return [...st.roster, ...(st.academyRoster||[]), ...(st.faPool||[]), ...(st.scouting?.reports||[]).map(x=>x.p),
       ...st.aiTeams.flatMap(t=>t.roster), ...(st.masters?.intlTeams||[]).flatMap(t=>t.roster)];
   }
   function preparePlayer(p,unlocked,fresh=false) {
@@ -58,7 +60,7 @@
       const style=allies.filter(a=>a.style===h.style).length;
       const counters=enemies.filter(e=>counterRoles[h.role]?.includes(e.role)).length;
       const threats=enemies.filter(e=>counterRoles[e.role]?.includes(h.role)).length;
-      return (allowed.includes(h.role)?100:0) + mastery*.32 + M.info(mastery).percent*.65
+      return S75.rating(p,h,allies,enemies,App.getDiffConfig().level)+(allowed.includes(h.role)?100:0) + mastery*.32 + M.info(mastery).percent*.65
         + (usedRoles.has(h.role)?0:9) + (style===2?(noise<=7?12:7):style===1?2:0)
         + (h.bestMap===mapName?3:0) + counters*(noise<=7?4:3) - threats*1.5 + Math.random()*noise;
     };
@@ -77,9 +79,9 @@
   const matchKey=(st,cur)=>[st.season,st.week,cur.mode,cur.stage||'',cur.gameNum||1,cur.opponent.id].join('/');
   const mvpScore=u=>(u.kills||0)*2200+(u.dmg||0)+(u.heal||0)*.7-(u.deaths||0)*1200;
   const matchMvp=units=>[...units].sort((a,b)=>mvpScore(b)-mvpScore(a))[0];
-  function awardAppearance(p,id,mode,won,mvp) {
+  function awardAppearance(p,id,mode,won,mvp,owner) {
     const base={regular:2,playoff:3,masters:4}[mode];
-    const gain=M.improve(p,id,(base+Number(won)+Number(mvp))*Traits.xp(p,id));
+    const gain=M.improve(p,id,(mode==='regular'&&App.state?.league?.active?.5:1)*(base+Number(won)+Number(mvp))*(owner?.staff?C.mastery(owner,p,id):Traits.xp(p,id)));
     Traits.game(p,won);
     return gain;
   }
@@ -444,7 +446,7 @@
     const unlockedIds = (typeof App !== 'undefined' && App.state && App.state.unlockedHeroes) ? App.state.unlockedHeroes : (D.INITIAL_HERO_IDS || []);
     const heroIds = generatePositionMostHeroes(normPos, preferRole, unlockedIds);
     return preparePlayer({
-      id: 'p_' + Math.random().toString(36).slice(2, 9),
+      id: H.unique(App.state,'p_' + Math.random().toString(36).slice(2, 9)),
       name,
       pos: normPos,
       age,
@@ -600,7 +602,7 @@
   DIFFICULTIES.hard={...DIFFICULTIES.legend,key:'hard',label:'🟠 어려움',shortLabel:'🟠 어려움',aiWeeklyGrowChance:.53,
     aiSeasonGrow:[2,5],playerGrowBase:.12,salaryCap:2550,aiTargetBanChance:.88,mastersScalePerSeason:1.7};
   const setup=[
-    [-9,14,.05,.3,'초기 자금 +30% · 선수 성장 우대 · 여유로운 샐러리캡'],
+    [-9,14,.05,.3,'선수 성장 우대 · 여유로운 샐러리캡'],
     [0,10,.15,.45,'균형 잡힌 운영 · 기본 훈련 중심'],
     [2,7,.45,.65,'조합과 상성을 고려한 밴픽 · 적극적인 훈련과 영입'],
     [6,4,.65,.85,'높은 선수단 전력 · 집중 육성 및 전술 최적화']
@@ -609,14 +611,14 @@
     const [aiStartBonus,noise,focus,recruit,desc]=setup[i];
     Object.assign(DIFFICULTIES[key],{aiStartBonus,noise,focus,recruit,desc,level:i});
   });
-  const FACILITIES = [
-    { key: 'train',     name: '🏋️ 훈련장',           desc: '주간 성장률 +6%/Lv · 2중 스탯 성장 & 유망주 잠재력 돌파', baseCost: 2800 },
-    { key: 'analyst',   name: '📊 전력 분석실',       desc: '전투 경험치 +6%/Lv · 전장 분석 전투 보너스 & 밴픽 카운터', baseCost: 2600 },
-    { key: 'scout',     name: '🔍 스카우트 센터',     desc: '스카우트 -10%/Lv(Lv.8 무료) · FA 고포텐 출현 & 이적료 할인', baseCost: 2400 },
-    { key: 'lounge',    name: '🛋️ 선수 휴게실',       desc: '주간 컨디션 회복 +3/Lv · 컨디션 92%+ 시 전투 최상 버프', baseCost: 2400 },
-    { key: 'marketing', name: '📣 마케팅/팬샵',       desc: '굿즈 +350만/Lv · 중계/입장권 +15%/Lv · 승리 팬덤 보너스', baseCost: 2600 },
-    { key: 'medical',   name: '🏥 스포츠 메디컬센터', desc: '베테랑(24세+) 에이징 방어 · Bo3 세트 피로 감소 & 슬럼프 방지', baseCost: 3000 }
-  ];
+  const FACILITIES=C.keys.map((key,i)=>({key,name:['🏋️','🧪','🛋️','🏥','📊','🌱','🔍','📣'][i]+' '+C.names[key]}));
+
+
+
+
+
+
+
 
   const SPONSOR_BRANDS = [
     { brand: '테크기어 코리아',     type: '안정형',   tag: '고정 지원 특화', wMult: 1.32, bMult: 0.55, streakMult: 0,   fanMult: 0 },
@@ -645,6 +647,8 @@
         this.newGame(false);
       }
       this.renderAll();
+      if(this.state.league?.pending)return League.resume();
+      if(this.state.book.farewell?.length)this.farewell();
     },
 
     saveLocked: false,
@@ -670,12 +674,14 @@
 
     load() {
       try {
-        const raw = localStorage.getItem(SAVE_KEY);
+        const raw = this.import76 ?? localStorage.getItem(SAVE_KEY);
         if (raw === null) return false;
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed?.roster) || !Array.isArray(parsed.aiTeams)) {
-          throw new Error('Invalid save data');
+          throw new Error("Invalid save data");
         }
+        if(!Number.isFinite(parsed.money)||parsed.roster.length<5||!Number.isInteger(parsed.week)||!Number.isInteger(parsed.season))
+          throw new Error("Incomplete save data");
         if (!Number.isFinite(parsed.reserveFloor)) parsed.reserveFloor = Math.max(100000, parsed.money || 0);
         if (!parsed.facilities) parsed.facilities = { train: 1, analyst: 1, scout: 1, lounge: 1, marketing: 1, medical: 1 };
         if (!parsed.facilities.marketing) parsed.facilities.marketing = 1;
@@ -740,6 +746,7 @@
           ...parsed.aiTeams.flatMap(t => t.roster.map(p => p.name))
         ]);
         const namePool = D.PRO_NAMES.filter(n => !usedNames.has(n)).sort(() => Math.random() - 0.5);
+        if(parsed.league)League.validate(parsed); else {
         let addedTeam = false;
         D.AI_TEAMS.forEach((t, idx) => {
           if (!existingIds.has(t.id)) {
@@ -766,6 +773,7 @@
         if (addedTeam || !parsed.schedule || parsed.schedule.length !== REG_WEEKS) {
           parsed.schedule = this.buildSchedule(parsed.aiTeams);
           if (parsed.week > REG_WEEKS && parsed.phase === 'regular') parsed.week = REG_WEEKS;
+        }
         }
         if (!Array.isArray(parsed.unlockedHeroes) || !parsed.unlockedHeroes.length) {
           const baseSet = new Set(D.INITIAL_HERO_IDS || D.HEROES.slice(0, 16).map(h => h.id));
@@ -795,9 +803,9 @@
           parsed.masters.final.scoreB = parsed.masters.final.scoreB || 0;
           parsed.masters.final.games = parsed.masters.final.games || [];
         }
-        initializePlayers(parsed);
+        C.init(parsed);        initializePlayers(parsed); H.init(parsed,true);
         parsed.autoCare=parsed.autoCare===true;
-        this.state = parsed;
+        this.state = parsed; this.auction=parsed.pendingAuction||null;
         if (parsed.renewalState && parsed.renewalState.season === parsed.season) {
           this.renewal = parsed.renewalState;
         }
@@ -903,19 +911,19 @@
         {
           id: 'balanced',
           title: '⚖️ 밸런스 구단 (기본)',
-          desc: '주전 평균 OVR ~71 · 초기 자금 1억 2,000만원 · 벤치 유망주 2명',
+          desc: '주전 평균 OVR ~'+(71-[0,0,5,14][this._ngTier||3])+' · 벤치 1명과 아카데미 3명',
           badge: '추천'
         },
         {
           id: 'youth',
           title: '🌱 유망주 육성형',
-          desc: '주전 평균 OVR ~67 · S~A급 고포텐(최대 90+) 신예 4명 · 자금 1억 4,000만원',
+          desc: '주전 평균 OVR ~'+(67-[0,0,5,14][this._ngTier||3])+' · S~A급 고포텐(최대 90+) 아카데미 신예 5명',
           badge: '육성'
         },
         {
           id: 'rich',
           title: '💰 빅마켓 재벌 구단',
-          desc: '주전 평균 OVR ~68 · 초기 자금 2억 5,000만원 (트레이드·시설 투자 특화)',
+          desc: '주전 평균 OVR ~'+(68-[0,0,5,14][this._ngTier||3])+' · 시설 투자 첫 5회 30% 할인',
           badge: '자금'
         }
       ];
@@ -948,6 +956,7 @@
             </div>
           </div>
 
+          ${League.selector(this._ngTier||3)}
           <div class="space-y-1.5">
             <div class="font-extrabold text-amber-300">🔥 난이도 선택</div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -961,7 +970,7 @@
                       <span class="font-extrabold text-xs text-white">${df.label}</span>
                       <span class="text-[9px] px-1.5 py-0.5 rounded-full font-extrabold ${sel ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'}">${sel ? '✓ 선택' : (dk === 'normal' ? '기본' : '선택')}</span>
                     </div>
-                    <div class="text-[11px] text-slate-300 mt-1 leading-snug">${df.desc}</div>
+                    <div class="text-[11px] text-slate-300 mt-1 leading-snug">개막 ${formatKRW(League.cash(this._ngTier||3,dk))} · ${df.desc}</div>
                   </button>
                 `;
               }).join('')}
@@ -1005,7 +1014,7 @@
       const preset = this._ngPreset || 'balanced';
       const difficulty = this._ngDiff || 'normal';
       this.closeModal();
-      this.newGame(false, { teamName, preset, difficulty });
+      this.newGame(false, { tier:this._ngTier||3, teamName, preset, difficulty });
     },
 
     newGame(confirmAsk = true, opts = {}) {
@@ -1024,11 +1033,11 @@
       const diffCfg = DIFFICULTIES[difficulty];
       const namePool = [...D.PRO_NAMES].sort(() => Math.random() - 0.5);
 
-      let startMoney = 12000;
+      const startMoney=C.start[difficulty];
       let roster = [];
       let academyRoster = [];
       if (preset === 'youth') {
-        startMoney = 14000;
+
         roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 64, 70, 18, 20, 2, getDefaultPreferRoleForPos(pos)));
         roster.push(createPlayer(namePool, '서포터', 60, 66, 18, 19, 2, 'ENCHANTER'));
         D.POSITIONS.forEach(pos => {
@@ -1041,7 +1050,7 @@
           academyRoster.push(y);
         });
       } else if (preset === 'rich') {
-        startMoney = 25000;
+
         roster = D.POSITIONS.map(pos => createPlayer(namePool, pos, 65, 71, 19, 23, rand(1, 2), getDefaultPreferRoleForPos(pos)));
         roster.push(createPlayer(namePool, '딜러2', 60, 66, 18, 20, 1, 'MAGE'));
         academyRoster.push(createProspectForTeam(namePool, '탱커2', 'mid'));
@@ -1054,12 +1063,12 @@
         academyRoster.push(createProspectForTeam(namePool, '서포터', 'mid'));
       }
 
-      if(difficulty==="easy")startMoney=Math.round(startMoney*1.3);
+
       const shuffledTemplates = [...D.AI_TEAMS].sort(() => Math.random() - 0.5);
       const tierSlots = ['big', 'big', 'big', 'mid', 'mid', 'mid', 'mid', 'small', 'small'].sort(() => Math.random() - 0.5);
       const aiTeams = shuffledTemplates.map((t, idx) => {
         const tier = tierSlots[idx];
-        const base = (tier === 'big' ? rand(72, 76) : (tier === 'mid' ? rand(67, 72) : rand(63, 67))) + 6 + diffCfg.aiStartBonus;
+        const base = (tier === 'big' ? rand(72, 76) : (tier === 'mid' ? rand(67, 72) : rand(63, 67))) + 6 + diffCfg.aiStartBonus - (difficulty==="legend"?2:0);
         const budget = tier === 'big' ? rand(17000, 23000) : (tier === 'mid' ? rand(11500, 15500) : rand(8000, 10800));
         const style = tier === 'big' ? '빅마켓' : (tier === 'mid' ? pick(['미드마켓', '밸런스형']) : pick(['스몰마켓', '육성형']));
         const maxBidRatio = tier === 'big' ? Number((1.25 + Math.random() * 0.15).toFixed(2)) : (tier === 'mid' ? Number((1.08 + Math.random() * 0.12).toFixed(2)) : Number((0.95 + Math.random() * 0.10).toFixed(2)));
@@ -1088,7 +1097,7 @@
         playoff: null,
         masters: null,
         trophies: { league: 0, masters: 0, history: [] },
-        money: startMoney,
+        money: startMoney, buildCredits:preset==='rich'?5:0,
         wins: 0,
         losses: 0,
         roster,
@@ -1118,7 +1127,8 @@
         seasonPlayerStats: {},
         seasonHeroStats: {}
       };
-      initializePlayers(this.state);
+      League.expand(this.state,opts.tier||3,true);
+      C.init(this.state);      initializePlayers(this.state); H.init(this.state,false);
       this.state.sponsorOffers = this.generateSeasonSponsors();
       this.state.activeSponsor = { ...this.state.sponsorOffers[0], season: 1 };
       this.state.sponsorId = this.state.activeSponsor.id;
@@ -1455,6 +1465,7 @@
     },
 
     getStandings() {
+      if(this.state.league)return League.table(this.state.tier);
       const all = [this.getTeamById('player'), ...this.state.aiTeams.map(t => this.getTeamById(t.id))];
       all.sort((a, b) => (b.wins - a.wins) || (a.losses - b.losses) || (b.avgOvr - a.avgOvr));
       return all;
@@ -1470,7 +1481,7 @@
         const myMatch = wk.find(m => m.a === 'player' || m.b === 'player');
         if (!myMatch) return null;
         const oppId = myMatch.a === 'player' ? myMatch.b : myMatch.a;
-        return { mode: 'regular', weekMatches: wk, myMatch, opponent: this.getTeamById(oppId), label: `WEEK ${st.week}/${REG_WEEKS} 정규 리그` };
+        return { mode: 'regular', weekMatches: wk, myMatch, opponent: this.getTeamById(oppId), label: `WEEK ${st.week}/${(st.league?18:9)} 정규 리그` };
       }
       if (st.phase === 'playoff' && st.playoff && !st.playoff.finished) {
         const po = st.playoff;
@@ -1478,7 +1489,7 @@
           const myM = po.semis.find(m => m.a === 'player' || m.b === 'player');
           if (!myM) return null;
           const oppId = myM.a === 'player' ? myM.b : myM.a;
-          return { mode: 'playoff', stage: 'semi', myMatch: myM, opponent: this.getTeamById(oppId), label: '🏆 플레이오프 4강전' };
+          return { mode: 'playoff', stage: 'semi', myMatch: myM, opponent: this.getTeamById(oppId), label: (st.tier>1?'승격 ':'')+'🏆 플레이오프 4강전' };
         }
         if (po.stage === 'final' && po.final) {
           const myM = po.final;
@@ -1489,7 +1500,7 @@
           return {
             mode: 'playoff', stage: 'final', myMatch: myM, opponent: this.getTeamById(oppId),
             bo: 3, gameNum, scoreA, scoreB, games: myM.games || [],
-            label: `🏆 플레이오프 결승전 (3판 2승제 · ${gameNum}세트)`
+            label: `🏆 ${st.tier>1?"승격 ":""}플레이오프 결승전 (3판 2승제 · ${gameNum}세트)`
           };
         }
       }
@@ -1522,6 +1533,7 @@
     },
 
     showScreen(name) {
+      if(name==='lobby'&&this.draft?.locked&&!BattleEngine.state)this.draft=null;
       ['lobby', 'draft', 'battle'].forEach(s => {
         const el = document.getElementById('screen-' + s);
         if (el) el.classList.toggle('hidden', s !== name);
@@ -1618,7 +1630,7 @@
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
       const starters = st.roster.slice(0, 5);
       const avgOvr = Math.round(starters.reduce((a, p) => a + p.ovr, 0) / starters.length);
-      let phaseTxt = `시즌 ${st.season} · W${Math.min(st.week, REG_WEEKS)}/${REG_WEEKS}`;
+      let phaseTxt = `시즌 ${st.season} · W${Math.min(st.week, (st.league?18:9))}/${(st.league?18:9)}`;
       if (st.phase === 'playoff') {
         if (st.playoff && st.playoff.stage === 'final' && st.playoff.final) {
           phaseTxt = `시즌 ${st.season} · 🏆 PO 결승 (${st.playoff.final.scoreA || 0}:${st.playoff.final.scoreB || 0})`;
@@ -1650,7 +1662,7 @@
     // ==================== 구단 수익 계산 · 주간 활동 · 선수 매각 ====================
     getFacilityCampusTier() {
       const f = this.state.facilities || {};
-      const lvs = FACILITIES.map(item => f[item.key] || 1);
+      const lvs=C.campus.map(k=>f[k]||1);
       const minLv = Math.min(...lvs);
       const sumLv = lvs.reduce((a, b) => a + b, 0);
       if (minLv >= 8) return { name: '🏆 월드클래스 복합 캠퍼스', minLv, sumLv, bonusIncome: 1200, fanCap: 900, expMult: 0.15 };
@@ -1677,8 +1689,10 @@
       const mktLv = st.facilities.marketing || 1;
       const campus = this.getFacilityCampusTier();
       const fanBase = st.fanBase || 100;
-      const ticketBroadcast = Math.round(((250 + fanBase * 2.5) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
-      const merch = mktLv * 350 + campus.bonusIncome;
+      const tickets=Math.round((180+fanBase*2.8)*(1+(mktLv-1)*.15));
+      const broadcast=600, ticketBroadcast=tickets+broadcast;
+      const merch=mktLv*370+campus.bonusIncome;
+
       const winBonus = isWin ? sp.winBonus : 0;
       const spExtraBonus = isWin ? ((sp.fanBonus || 0) * Math.floor(fanBase / 100) + ((st.winStreak || 0) >= 1 ? (sp.streakBonus || 0) : 0)) : 0;
       const starBonus = isWin ? st.roster.slice(0, 5).filter(p => p.trait === '인기 스타').length * 150 : 0;
@@ -1692,10 +1706,11 @@
       const starterSalary = st.roster.slice(0, 5).reduce((a, p) => a + p.salary, 0);
       const capExcess = Math.max(0, starterSalary - diff.salaryCap);
       const luxuryTax = capExcess > 0 ? Math.round((capExcess * diff.luxuryTaxRate) / 5) * 5 : 0;
-      const upkeep = Math.max(0, (campus.sumLv - FACILITIES.length) * 45);
-      // Protect the first 10억원 and pre-update savings. Only charge new surplus.
-      const reserveCost = Math.round(Math.max(0, st.money - (st.reserveFloor || 100000)) * .02);
-      const totalIncome = sp.weekly + ticketBroadcast + merch + winBonus + spExtraBonus + starBonus + streakBonus + mvpBonus;
+      const upkeep=C.upkeep(st),coachPay=C.pay(st);
+      const league=Math.max(800,Math.min(3500,totalSalary+400)-sp.weekly-ticketBroadcast-merch);
+
+
+      const totalIncome = league + sp.weekly + ticketBroadcast + merch + winBonus + spExtraBonus + starBonus + streakBonus + mvpBonus;
       return {
         sponsorFixed: sp.weekly,
         winBonus: winBonus + spExtraBonus,
@@ -1710,8 +1725,8 @@
         salaryCap: diff.salaryCap,
         luxuryTax,
         upkeep,
-        reserveCost,
-        net: totalIncome - totalSalary - upkeep - luxuryTax - reserveCost
+        tickets,broadcast,league,coachPay,
+        net: totalIncome - totalSalary - upkeep - luxuryTax - coachPay
       };
     },
 
@@ -1720,7 +1735,7 @@
     },
 
     getTotalWeek() {
-      return (this.state.season - 1) * REG_WEEKS + Math.min(this.state.week, REG_WEEKS);
+      return C.week(this.state);
     },
 
     getSellLockRemaining(p) {
@@ -1737,15 +1752,15 @@
       }
       const mktLv = st.facilities.marketing || 1;
       if (type === 'stream') {
-        const gain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
+        const gain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * (st.league?5:10);
         st.money += gain;
         st.fanBase = clamp((st.fanBase || 100) + Traits.fans(st.roster.slice(0,5),8), 50, this.getFacilityCampusTier().fanCap);
-        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - Math.round(Traits.fatigue(p,5)), 40, 100); });
+        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - C.loss(st,p,5), 40, 100); });
         this.toast(`📺 팬미팅/방송 대성공! +${formatKRW(gain)} · 팬덤 +8 (주전 컨디션 -5)`);
       } else if (type === 'promo') {
-        const gain = 500 + (mktLv - 1) * 90;
+        const gain = (500 + (mktLv - 1) * 90)/(st.league?2:1);
         st.money += gain;
-        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - Math.round(Traits.fatigue(p,3)), 40, 100); });
+        st.roster.slice(0, 5).forEach(p => { p.cond = clamp(p.cond - C.loss(st,p,3), 40, 100); });
         this.toast(`🤝 스폰서 원데이 행사 완료! +${formatKRW(gain)} (주전 컨디션 -3)`);
       } else if (type === 'rest') {
         st.restWeek=wkKey;
@@ -1758,17 +1773,20 @@
     },
 
     getSellOffer(p) {
+      if(p.retireYear)return {price:0,buyer:{badge:'',name:'은퇴 확정'}};
+      const buyers=this.state.aiTeams.filter(t=>!this.state.league||League.willing(p,this.state,t));
+      if(!buyers.length)return {price:0,buyer:{badge:'',name:'선수 이적 의사 없음'}};
       const baseVal = calcTradeValue(p);
-      const needTeam = this.state.aiTeams
-        .filter(t => getAiTeamNeeds(t).weakPos === p.pos && t.budget >= baseVal * 0.6)
+      const needTeam = buyers
+        .filter(t => getAiTeamNeeds(t).weakPos === p.pos && C.available(this.state,t)>=Math.max(500,Math.round(baseVal*.94/50)*50))
         .sort((a, b) => b.budget - a.budget)[0];
 
       if (needTeam) {
         const price = Math.max(500, Math.round((baseVal * 0.94) / 50) * 50);
         return { buyer: needTeam, price, isNeedBonus: true };
       }
-      const richTeam = [...this.state.aiTeams].sort((a, b) => b.budget - a.budget)[0];
-      const price = Math.max(400, Math.round((baseVal * 0.78) / 50) * 50);
+      const richTeam = [...buyers].sort((a, b) => C.available(this.state,b)-C.available(this.state,a))[0];
+      const price=Math.min(C.available(this.state,richTeam),Math.max(400,Math.round(baseVal*.78/50)*50));
       return { buyer: richTeam, price, isNeedBonus: false };
     },
 
@@ -1795,6 +1813,7 @@
         return;
       }
       const offer = this.getSellOffer(p);
+      if(!offer.price)return this.toast('현재 매입 가능한 구단이 없습니다.');
       const msg = `[${p.pos}] ${p.name} (OVR ${p.ovr}) 선수를 ${offer.buyer.name}에 ${formatKRW(offer.price)}에 판매할까요?` +
         (offer.isNeedBonus ? '\n(🎯 상대 구단 필요 포지션 프리미엄 +16% 적용!)' : '');
       if (!confirm(msg)) return;
@@ -1804,7 +1823,7 @@
       st.money += offer.price;
 
       if (offer.buyer) {
-        offer.buyer.budget = Math.max(2000, offer.buyer.budget - offer.price);
+        offer.buyer.budget-=offer.price;
         let dropIdx = offer.buyer.roster.findIndex(x => x.pos === p.pos);
         if (dropIdx < 0) {
           let minOvr = 999;
@@ -1813,12 +1832,13 @@
         if (dropIdx >= 0) {
           const dropped = offer.buyer.roster[dropIdx];
           dropped.scouted = false;
-          if (st.faPool.length < 14) st.faPool.push(dropped);
+          if(st.league){dropped.lastTier=offer.buyer.tier;dropped.contract=0} if (st.league || st.faPool.length < 14) st.faPool.push(dropped);
           offer.buyer.roster[dropIdx] = p;
         }
       }
 
       if (this.swapSourceId === playerId) this.swapSourceId = null;
+      H.sync(st);
       this.save();
       this.renderAll();
       if (fromTransfer) this.openTransfer('sell');
@@ -1919,7 +1939,7 @@
       this.save();
       this.renderAll();
       if (reopenModal) this.openAcademy();
-      this.toast(`🎓 ${p.name} 선수를 아카데미 2군으로 파견했습니다! (주급 50% 감면 · 자동 경기 출전)`);
+      this.toast(`🎓 ${p.name} 선수를 아카데미 2군으로 파견했습니다! (계약 단가 50% 감면 · 자동 경기 출전)`);
     },
 
     callUpFromAcademy(playerId, reopenModal = false) {
@@ -2013,8 +2033,8 @@
         if (win) p.acadWins = (p.acadWins || 0) + 1;
 
         const baseXp = win ? rand(36, 48) : rand(24, 34);
-        const bonusXp = (trainLv - 1) * 4 + (Traits.has(p,'연습벌레') ? 12 : 0) + (p.age <= 21 ? 10 : 0);
-        p.acadExp = (p.acadExp || 0) + Math.round((baseXp+bonusXp)*Traits.growth(p,st.academyRoster));
+        const bonusXp = (Traits.has(p,'연습벌레') ? 12 : 0) + (p.age <= 21 ? 10 : 0);
+        p.acadExp = (p.acadExp || 0) + Math.round((baseXp+bonusXp)*C.growth(st,p,true));
 
         let gainedOvr = false;
         const statKeys = [['mech', 'maxMech'], ['macro', 'maxMacro'], ['team', 'maxTeam']];
@@ -2028,15 +2048,15 @@
               const [k, mk] = avail.sort((a, b) => p[a[0]] - p[b[0]])[0];
               p[k]++;
               p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
-              p.salary = calcMarketSalary(p.ovr, p.pot, p);
+              if(!st.league)p.salary = calcMarketSalary(p.ovr, p.pot, p);
               gainedOvr = true;
             }
           }
         }
 
         // 2) 아카데미 실전 훈련 추가 성장 판정 (벤치보다 훨씬 높은 성장률)
-        const trainChance = Math.min(0.90, 0.48 + trainLv * 0.05 + (Traits.has(p,'연습벌레') ? 0.12 : 0) + (p.age <= 21 ? 0.12 : 0));
-        if (Math.random() < trainChance*Traits.growth(p,st.academyRoster) && p.ovr < p.pot) {
+        const trainChance = Math.min(0.90, 0.48 + 0.05 + (Traits.has(p,'연습벌레') ? 0.12 : 0) + (p.age <= 21 ? 0.12 : 0));
+        if (Math.random() < trainChance*C.growth(st,p,true)/(1+Math.max(0,trainLv-2)*.08) && p.ovr < p.pot) {
           const [k, mk] = pick(statKeys);
           if (p[k] < p[mk]) {
             p[k]++;
@@ -2045,7 +2065,7 @@
               if (p[k2] < p[mk2]) p[k2]++;
             }
             p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
-            p.salary = calcMarketSalary(p.ovr, p.pot, p);
+            if(!st.league)p.salary = calcMarketSalary(p.ovr, p.pot, p);
             gainedOvr = true;
           }
         }
@@ -2087,7 +2107,7 @@
         <div class="p-4 border-b border-emerald-500/40 bg-gradient-to-r from-emerald-950/60 to-slate-900 flex items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-extrabold text-emerald-300">🎓 아카데미 2군 육성 센터 (${acadList.length}/${MAX_ACADEMY_TEAM}명)</h3>
-            <p class="text-xs text-slate-300">매주 2군 자동 경기 출전 &amp; 경험치 획득 · 2군 주급 50% 감면 (총 ${formatKRW(acadCost)}/주)</p>
+            <p class="text-xs text-slate-300">${st.league?"격주":"매주"} 2군 자동 경기 출전 &amp; 경험치 획득 · 2군 계약 단가 50% 감면 (총 ${formatKRW(acadCost)}/주)</p>
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
@@ -2166,8 +2186,8 @@
       const winInc = this.calcWeeklyIncomeBreakdown(true, false);
       const actDone = st.activityDoneWeek === this.getWeekKey();
       const mktLv = st.facilities.marketing || 1;
-      const streamGain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * 10;
-      const promoGain = 500 + (mktLv - 1) * 90;
+      const streamGain = Math.round(((250 + Math.min(st.fanBase || 100, 300) * 1.0) * (1 + (mktLv - 1) * 0.15)) / 10) * (st.league?5:10);
+      const promoGain = (500 + (mktLv - 1) * 90)/(st.league?2:1);
       const isTW = this.isTransferWindow();
       const renewalDone = st.renewalDoneSeason === st.season;
 
@@ -2197,10 +2217,10 @@
                 : `<button onclick="window.App.sellPlayer('${p.id}', false)" class="btn py-1.5 px-1.5 rounded-lg bg-amber-600/90 hover:bg-amber-500 text-white text-[11px] font-bold whitespace-nowrap">💰 판매</button>`) : ''}
             </div>
 
-            <div class="mt-2">
+            <div class="mt-2">${p.age>=35&&p.contract<=1?'<b class="text-xs text-amber-300">시즌 말 은퇴 예정</b>':''}
               <div class="flex items-center justify-between text-[11px] mb-1">
                 <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ 최대 ${p.pot} (+${gap})</span></span>
-                <span class="text-slate-300">컨디션 <b class="${p.cond >= 80 ? 'text-emerald-400' : (p.cond >= 60 ? 'text-amber-300' : 'text-rose-400')}">${p.cond}%</b></span>
+                <span class="text-slate-300">컨디션 <b class="${p.cond >= 80 ? 'text-emerald-400' : (p.cond >= 60 ? 'text-amber-300' : 'text-rose-400')}">${Math.round(p.cond)}%</b></span>
               </div>
               <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative">
                 <div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>
@@ -2232,7 +2252,7 @@
               </div>
               <button class="btn text-indigo-200 bg-indigo-950/60 border border-indigo-500/40 px-2 py-1 rounded-lg" onclick="App.openPlayerDetail('${p.id}')">개인 훈련 · ${trainingNames[p.training.goal]}${p.training.heroId?' · '+D.HERO_MAP[p.training.heroId].name:''}</button>
               <div class="text-slate-400 whitespace-nowrap">
-                주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b> · 잔여 <b class="${p.contract <= 1 ? 'text-amber-300' : 'text-slate-200'}">${p.contract}시즌</b>
+                계약 단가 <b class="text-emerald-300">${formatKRW(p.salary)}</b> · 잔여 <b class="${p.contract <= 1 ? 'text-amber-300' : 'text-slate-200'}">${p.contract}시즌</b>
               </div>
             </div>
           </div>
@@ -2262,14 +2282,14 @@
                 ${cur.mode === 'regular' ? `
                 <div class="text-[11px] text-slate-300 mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
                   <span>기본수입 <b class="text-emerald-400">+${formatKRW(baseInc.totalIncome)}</b> (승리 시 <b class="text-emerald-300">+${formatKRW(winInc.totalIncome)}</b>)</span>
-                  <span>· 주급 <b class="text-rose-400">-${formatKRW(totalSalary)}</b></span>
-                  ${baseInc.reserveCost ? `<span>· 운영비 (보호액 ${formatKRW(st.reserveFloor)} 초과분 2%) -${formatKRW(baseInc.reserveCost)}</span>` : ''}
+                  <span>· 주간 급여 <b class="text-rose-400">-${formatKRW(baseInc.totalSalary)}</b></span>
+                  <span>· 코치 −${formatKRW(baseInc.coachPay)} · 시설 −${formatKRW(baseInc.upkeep)} · 리그 지원 +${formatKRW(baseInc.league)}</span>
                   <span>· 주전캡 <b class="${baseInc.luxuryTax > 0 ? 'text-rose-400' : 'text-sky-300'}">${formatKRW(baseInc.starterSalary)}/${formatKRW(baseInc.salaryCap)}</b>${baseInc.luxuryTax > 0 ? ` <b class="text-rose-400">(사치세 -${formatKRW(baseInc.luxuryTax)})</b>` : ''}</span>
                 </div>` : `
                 <div class="text-[11px] text-amber-200 mt-1">
                   ${isMS
                     ? (isBo3 ? '🌍 국제 마스터즈 결승전 (3판 2승제)! 2세트를 먼저 선취하면 세계 제패 상금 +3억원 & 국제 트로피 획득!' : '🌍 세계 최강 해외 구단과의 4강 단판전! 승리 시 3판 2승제 결승전 진출!')
-                    : (isBo3 ? '🏆 플레이오프 결승전 (3판 2승제)! 2세트를 먼저 선취하면 리그 우승 +1억 5,000만원 & 🌍 국제 마스터즈 진출!' : '🏆 상위 4팀 플레이오프 4강 단판전! 승리 시 3판 2승제 결승전 진출!')}
+                    : st.league?(st.tier>1?'승격 PO · 결승 두 세트 선취 시 승격':'프리미어 PO · 결승 진출 두 팀 모두 국제대회 출전'):(isBo3 ? '🏆 플레이오프 결승전 (3판 2승제)! 2세트를 먼저 선취하면 리그 우승 +1억 5,000만원 & 🌍 국제 마스터즈 진출!' : '🏆 상위 4팀 플레이오프 4강 단판전! 승리 시 3판 2승제 결승전 진출!')}
                 </div>`}
               </div>
             </div>
@@ -2301,8 +2321,8 @@
             <div>
               <div class="text-[11px] font-extrabold text-emerald-300">💼 시즌 ${st.season} 스토브리그 (이적 기간 오픈!)</div>
               <div class="text-base font-extrabold text-white mt-0.5">FA 영입 &amp; S급 비밀 입찰 경매가 열렸습니다!</div>
-              ${[...st.roster, ...st.academyRoster].some(p=>p.age>=35 && p.contract<=1) ? '<div class="text-xs text-amber-300">35세 이상 계약 만료 선수는 시즌 전환 시 은퇴합니다. 같은 포지션 신인이 합류합니다.</div>' : ''}
-              <div class="text-xs text-slate-300 mt-1">이적 기간 동안만 FA 영입과 S급 경매 입찰이 가능합니다. 재계약과 전력 보강을 마친 뒤 다음 시즌을 개막하세요.</div>
+              ${st.league?League.summary():'만료 선수 재계약 및 은퇴 여부를 확인하세요.'}
+              <div class="text-xs text-slate-300 mt-1">이적 기간 동안만 FA 영입과 S급 경매 입찰이 가능합니다. 재계약과 전력 보강을 마친 뒤 다음 시즌을 개막하세요.</div><div class="text-xs text-amber-300 mt-2">다음 시즌 개막 시 15억 초과 신규 흑자 중 예상 배분금 ${formatKRW(C.dividend(st.openingCash,st.money,st.league))} · 주간 재정에서 확인</div>
             </div>
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <button onclick="window.App.openTransfer('fa')" class="btn py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs">📋 FA 영입</button>
@@ -2336,6 +2356,7 @@
       const prevY = window.scrollY;
       const el = document.getElementById('screen-lobby');
       el.innerHTML = `
+        ${League.banner(st)}
         ${incomingBannerHtml}
         ${heroCardHtml}
 
@@ -2374,6 +2395,11 @@
           <button onclick="window.App.openSponsors()" class="btn card py-2.5 px-1.5 text-center hover:border-sky-400 text-xs font-bold text-purple-300 whitespace-nowrap">🤝 스폰서</button>
           <button onclick="window.App.openCodex()" class="btn card py-2.5 px-1.5 text-center hover:border-sky-400 text-xs font-bold text-cyan-300 whitespace-nowrap">📖 도감</button>
         </section>
+        <section class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <button class="btn card text-sky-300 py-3 font-bold" onclick="App.openStaff()">코칭 스태프 · ${st.staff.length}/6</button>
+          <button class="btn card text-emerald-300 py-3 font-bold" onclick="App.openSearch()">스카우트 · ${st.scouting.reports.length}명</button>
+          <button class="btn card text-amber-300 py-3 font-bold" onclick="App.openFinance()">주간 재정</button><button class="btn card py-3 font-bold text-purple-300" onclick="App.historyHome()">🏛 역사 · 명예</button>
+        </section>${this.retireNotice()}
 
         <!-- 주전 로스터 (5인) -->
         <section class="card p-3 space-y-2">
@@ -2394,7 +2420,7 @@
           </div>
           <div class="flex items-center justify-between gap-2 rounded-xl bg-indigo-950/40 p-2 border border-indigo-500/30">
             <div class="text-[11px] text-slate-300"><b class="text-indigo-200">주간 자동 관리</b>
-              <p>기본기 목표만 주력 집중 훈련 또는 컨디션 86 미만 시 휴식으로 전환합니다. 주간 활동과 자금은 사용하지 않습니다.</p></div>
+              <p>기본기 목표만 주력 집중 훈련 또는 컨디션 89 미만 시 휴식으로 전환합니다. 주간 활동과 자금은 사용하지 않습니다.</p></div>
             <button type="button" role="switch" id="auto-care" aria-checked="${!!st.autoCare}" onclick="App.toggleCare()" class="btn shrink-0 py-2 px-3 text-xs font-bold rounded-lg ${st.autoCare?'bg-emerald-600 text-white':'bg-slate-800 text-slate-300'}">${st.autoCare?'켜짐':'꺼짐'}</button>
           </div>
           <div class="space-y-2">
@@ -2473,7 +2499,7 @@
       const tr = this.state.trophies || { league: 0, masters: 0, history: [] };
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
-          <h3 class="text-base font-extrabold text-amber-300">🏆 구단 명예의 전당</h3>
+          <h3 class="text-base font-extrabold text-amber-300">🏆 역대 우승 기록 · 구단 활약상</h3>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold">✕ 닫기</button>
         </div>
         <div class="p-4 overflow-y-auto space-y-3">
@@ -2564,9 +2590,9 @@
     },
 
     getScoutCost() {
-      const lv = this.state.facilities.scout || 1;
-      if (lv >= 8) return 0;
-      return Math.max(40, 300 - (lv - 1) * 35);
+      return C.inspectCost(this.state);
+
+
     },
 
     isMyPlayer(id) {
@@ -2612,7 +2638,7 @@
         return `<div data-mastery-id="${h.id}" class="flex items-center gap-2 rounded-lg bg-slate-950/70 p-2 ${open?'':'opacity-60'}">
           <img class="w-8 h-8 pixel-art shrink-0" src="${SpriteEngine.getUrl(h.id)}" alt=""/>
           <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap justify-between items-center gap-x-1"><span class="font-bold text-slate-200">${open?'':'🔒 '}${h.name}</span>${this.masteryBadge(p,h.id)}</div>
+            <div class="flex flex-wrap justify-between items-center gap-x-1"><span class="font-bold text-slate-200">${open?'':'🔒 '}${h.name}</span>${this.masteryBadge(p,h.id)}</div>${this.card75(p,h)}
             <div class="mt-1 h-1 rounded-full bg-slate-700 overflow-hidden"><div class="h-full ${v>=90?'bg-amber-400':'bg-sky-400'}" style="width:${v}%"></div></div>
           </div>
         </div>`;
@@ -2627,14 +2653,14 @@
           ${focus?`<select aria-label="집중 훈련 영웅" id="training-hero" class="w-full p-2 rounded-lg bg-slate-800 text-white border border-slate-600" onchange="App.setTraining('${p.id}','${goal}',this.value)">
             ${sorted.map(h=>`<option value="${h.id}" ${heroId===h.id?'selected':''}>${h.name} · ${M.info(p.mastery[h.id]).grade} ${p.mastery[h.id]}</option>`).join('')}
           </select>`:''}
-          <p class="text-indigo-200">${goal==='basic'&&this.state.autoCare?'자동 관리 중 · 주력 영웅 집중 또는 컨디션 86 미만 시 휴식':explain[goal]}</p>
-          <p class="text-[11px] text-slate-400">정규 리그 매주 경기 후 1회 자동 진행 · 목표 변경 즉시 적용</p>
+          <p class="text-indigo-200">${goal==='basic'&&this.state.autoCare?'자동 관리 중 · 주력 영웅 집중 또는 컨디션 89 미만 시 휴식':explain[goal]}</p>
+          <p class="text-[11px] text-slate-400">정규 리그 ${this.state.league?"짝수 주":"매주"} 경기 후 자동 진행 · 목표 변경 즉시 적용</p>
           ${last?`<div class="text-emerald-300">최근 훈련 · ${trainingNames[last.goal]} · 시즌 ${Math.floor(last.week/100)} W${last.week%100} · ${D.HERO_MAP[last.heroId]?.name||'컨디션'} +${last.delta}${last.recovery?' · 컨디션 +'+last.recovery:''}</div>`:''}
         </div>`:''}
-        <div class="text-[11px] text-slate-400">등급에 따라 경기 중 체력과 공격력만 보정됩니다. 모스트 추가 보너스는 없습니다.</div>
+        <div class="text-[11px] text-slate-400">경기 중 체력·공격력 보정에 더해 75에 A, 90에 S 분기, 100에 SS가 열립니다. 모스트 추가 보너스는 없습니다.</div>
         <details class="text-[11px] text-slate-300"><summary class="cursor-pointer text-sky-300">등급별 보정 및 성장 규칙</summary>
           <div class="grid grid-cols-2 gap-1 py-2">${[0,20,40,60,75,90,100].map(v=>{const g=M.info(v);return `<div>${g.grade} · ${v}점부터 · ${g.percent>0?'+':''}${g.percent}% · 성장 ${Math.round(g.rate*100)}%</div>`}).join('')}</div>
-          정규 +2 · 플레이오프 +3 · 국제 +4 · 승리와 MVP 각각 +1. 훈련도 현재 성장 배율을 따릅니다.
+          ${this.state.league?"정규 +1 · 승리와 MVP 각각 +0.5":"정규 +2 · 승리와 MVP 각각 +1"} · PO +3 · 국제 +4 · 토너먼트 승리와 MVP 각각 +1. 훈련도 현재 성장 배율을 따릅니다.
         </details>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">${available.slice(0,4).map(row).join('')}</div>
         <details><summary class="text-sky-300 cursor-pointer py-1 font-bold">전체 영웅 보기 (${D.HEROES.length})</summary>
@@ -2669,16 +2695,16 @@
               <h3 class="text-base font-extrabold text-white">${p.name}</h3>
               <span class="text-xs text-slate-400">${p.age}세</span>
             </div>
-            <div class="text-xs text-slate-400 mt-0.5">주급 ${formatKRW(p.salary)} · 잔여 ${p.contract}시즌</div>
+            <div class="text-xs text-slate-400 mt-0.5">계약 단가 ${formatKRW(p.salary)} · 연봉 ${formatKRW(p.salary*9)} · 잔여 ${p.contract}시즌</div>
           </div>
           <button onclick="window.App.closeSubModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold text-slate-200 whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
-        <div class="p-4 overflow-y-auto space-y-3">
+        <div class="p-4 overflow-y-auto space-y-3">${this.isMyPlayer(p.id)?this.effectPanel(p):''}${this.careerTab(p)}
           <div class="flex items-center justify-between bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             <div>
               <div class="text-[11px] text-slate-400">현재 종합 능력치 → 최대 잠재력</div>
               <div class="text-lg font-extrabold text-amber-300">
-                OVR ${p.ovr} → ${canSeePot ? `${p.pot} <span class="text-xs text-emerald-400">(+${Math.max(0, p.pot - p.ovr)})</span>` : '<span class="text-slate-400">??? (스카우트 필요)</span>'}
+                OVR ${p.ovr} → ${canSeePot ? `${p.pot} <span class="text-xs text-emerald-400">(+${Math.max(0, p.pot - p.ovr)})</span>` : '<span class="text-slate-400">예상 '+C.range(this.state,p).join('~')+'</span>'}
               </div>
             </div>
             ${canSeePot
@@ -2743,7 +2769,7 @@
             };
             return `
               <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2">
-                <div class="text-xs font-extrabold text-cyan-300">📈 선수 개인 기록 (시즌 / 통산)</div>
+                <div class="text-xs font-extrabold text-cyan-300">📈 사용자 구단 실전 (시즌 / 통산)</div>
                 ${fmtRow(`시즌 ${this.state.season} 성적`, sp, 'text-sky-300')}
                 ${fmtRow('통산 커리어 기록', c, 'text-amber-300')}
               </div>
@@ -2753,7 +2779,7 @@
           <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3">
             ${canSeePot
               ? `<div class="text-xs text-emerald-300 font-bold">🔍 스카우터 정밀 리포트</div>
-                 <p class="text-xs text-slate-300 mt-1">성장 한계치 OVR ${p.pot} (${pg.g}) 확인 완료. 적정 시장 주급은 약 <b>${formatKRW(calcMarketSalary(p.ovr, p.pot, p))}</b>이며, ${p.pot - p.ovr >= 10 ? '장기 육성 가치가 매우 높습니다.' : '즉시 전력감으로 적합합니다.'}</p>`
+                 <p class="text-xs text-slate-300 mt-1">성장 한계치 OVR ${p.pot} (${pg.g}) 확인 완료. 적정 시장 계약 단가은 약 <b>${formatKRW(calcMarketSalary(p.ovr, p.pot, p))}</b>이며, ${p.pot - p.ovr >= 10 ? '장기 육성 가치가 매우 높습니다.' : '즉시 전력감으로 적합합니다.'}</p>`
               : `<div class="flex items-center justify-between gap-2">
                    <div class="text-xs text-slate-300">스카우터 비용을 지불하면 <b>최대 잠재력(포텐 등급)</b>과 세부 성장 한계치가 공개됩니다.</div>
                    <button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost}, true)" class="btn px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold whitespace-nowrap shrink-0">🔍 스카우트 (${formatKRW(scoutCost)})</button>
@@ -2764,6 +2790,7 @@
     },
 
     scoutPlayer(id, cost, reopenDetail = false) {
+      if(cost!==this.getScoutCost())return this.toast("조사 비용을 다시 확인하세요.");
       if (this.state.money < cost) { this.toast('자금이 부족합니다.'); return; }
       const p = this.findPlayerAnywhere(id);
       if (!p || p.scouted) return;
@@ -2816,7 +2843,7 @@
                   <div class="mt-1 flex items-center justify-between text-[11px] text-slate-400 pl-9">
                     <span>평균 <b class="text-amber-300">OVR ${t.avgOvr}</b> · ${t.style}</span>
                     <span>자금 <b class="text-emerald-400">${formatKRW(t.budget)}</b></span>
-                  </div>
+                  </div>${isMe?'':`<div class="text-[10px] text-slate-400 pl-9">코치 ${t.staff.length}명 · 훈련장 Lv.${t.facilities.train} · 연구실 Lv.${t.facilities.lab}</div>`}
                 </div>
               `;
             }).join('')}
@@ -2850,13 +2877,13 @@
 
     // ==================== 시설 (최대 Lv.10 & 캠퍼스 시너지) & 시즌별 랜덤 스폰서 ====================
     getFacilityUpgradeCost(item, lv) {
-      return Math.round((item.baseCost * Math.pow(1.42, lv - 1)) / 50) * 50;
+      return C.cost(this.state,item.key);
     },
 
     openFacilities() {
       const f = this.state.facilities;
       const campus = this.getFacilityCampusTier();
-      const upkeep = Math.max(0, (campus.sumLv - FACILITIES.length) * 45);
+      const upkeep=C.upkeep(this.state);
       this.openModal(`
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
@@ -2865,16 +2892,17 @@
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
-        <div class="p-4 overflow-y-auto space-y-2.5">
+        <div class="p-4 overflow-y-auto space-y-2.5"><div class="text-xs text-emerald-300">전력 분석 ${C.precision(this.state)}% · 발굴 ${C.probability(this.state).find}% · 영입·훈련 효과는 선수 상세에서 확인 ${this.state.buildCredits?' · 투자 할인 '+this.state.buildCredits+'회 남음':''}</div>
           <div class="p-3 rounded-xl bg-gradient-to-r from-sky-950/60 to-indigo-950/60 border border-sky-400/40 space-y-1 text-xs">
             <div class="flex items-center justify-between">
               <span class="font-extrabold text-amber-300">${campus.name}</span>
-              <span class="text-[11px] text-slate-300">전 시설 최소 <b>Lv.${campus.minLv}</b> (총합 Lv.${campus.sumLv}/${FACILITIES.length * MAX_FACILITY_LV})</span>
+              <span class="text-[11px] text-slate-300">기존 6종 최소 <b>Lv.${campus.minLv}</b> (총합 Lv.${campus.sumLv}/${C.campus.length * MAX_FACILITY_LV})</span>
             </div>
             <div class="text-[11px] text-slate-300">
               캠퍼스 시너지: 주간 명성 보너스 <b class="text-emerald-400">+${formatKRW(campus.bonusIncome)}</b> · 팬덤 상한 <b>${campus.fanCap}</b> · 경험치 <b>+${Math.round(campus.expMult * 100)}%</b>
             </div>
-            <div class="text-[10px] text-slate-400">※ 전 시설 Lv.3 / Lv.5 / Lv.8 달성 시 구단 등급이 승격됩니다.</div>
+            <div class="text-[10px] text-slate-400">※ 기존 6종(연구실·유소년 제외) Lv.3 / Lv.5 / Lv.8 달성 시 구단 등급이 승격됩니다.</div><details class="text-[11px] text-slate-300"><summary class="cursor-pointer py-1">기존 시설 부가 효과</summary>
+<p>훈련장은 추가 성장과 잠재력 돌파, 의료센터는 노화 완화, 숙소는 컨디션 92 이상 시 전투 보너스, 분석실은 특화 전장과 전투 경험치 보너스를 제공합니다. 전투 보정은 분석실 경험치 최대 24%, 특화 맵과 숙소 OVR 각 최대 +2입니다. 캠퍼스 보상은 별도입니다. 스카우트 센터는 고잠재력 FA 발굴에도 사용됩니다.</p></details>
           </div>
 
           ${FACILITIES.map(item => {
@@ -2885,7 +2913,8 @@
               <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between gap-3">
                 <div class="min-w-0">
                   <div class="font-extrabold text-sm text-white">${item.name} <span class="text-amber-300">Lv.${lv}/${MAX_FACILITY_LV}</span></div>
-                  <div class="text-xs text-slate-400 mt-0.5">${item.desc}</div>
+                  <div class="text-xs text-slate-300 mt-1">${C.effect(item.key,lv)} · 주 ${formatKRW(C.maintenance(lv))}</div>
+                  ${max?'':`<div class="text-xs text-sky-300">다음 · ${C.effect(item.key,lv+1)} · 주 ${formatKRW(C.maintenance(lv+1))}</div>`}<div class="text-[10px] text-slate-400">${this.state.invested[item.key]?'v73 누적 투자 '+formatKRW(this.state.invested[item.key]):''}</div>
                 </div>
                 <button ${max ? 'disabled' : ''} onclick="window.App.upgradeFacility('${item.key}', ${cost})"
                   class="btn px-3 py-2 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 ${max ? 'bg-slate-800 text-slate-500' : 'bg-sky-600 hover:bg-sky-500 text-white'}">
@@ -2900,12 +2929,12 @@
 
     upgradeFacility(key, cost) {
       const curLv = this.state.facilities[key] || 1;
-      if (curLv >= MAX_FACILITY_LV) return;
-      if (this.state.money < cost) { this.toast('자금이 부족합니다.'); return; }
-      this.state.money -= cost;
-      this.state.facilities[key] = curLv + 1;
+      if(!C.upgrade(this.state,key,cost))return this.toast('잔액과 현재 비용을 확인하세요.');
+
+
+
       this.save();
-      this.renderHeader();
+      this.renderAll();
       this.openFacilities();
       this.toast(`🏢 시설 Lv.${curLv + 1} 업그레이드 완료!`);
     },
@@ -2926,14 +2955,14 @@
       const picked = [...SPONSOR_BRANDS].sort(() => Math.random() - 0.5).slice(0, 4);
       return picked.map((b, i) => {
         const jitter = 0.92 + Math.random() * 0.18;
-        const weekly = Math.round((850 * b.wMult * repMult * jitter) / 50) * 50;
+        const weekly = Math.round((950 * b.wMult * repMult * jitter) / 50) * 50;
         const winBonus = Math.round((1050 * b.bMult * repMult * jitter) / 50) * 50;
         const streakBonus = b.streakMult > 0 ? Math.round((250 * b.streakMult * repMult) / 50) * 50 : 0;
         const fanBonus = b.fanMult > 0 ? Math.round((150 * b.fanMult * repMult) / 50) * 50 : 0;
         const extras = [];
         if (streakBonus > 0) extras.push(`연승 중 승리 +${formatKRW(streakBonus)}`);
         if (fanBonus > 0) extras.push(`팬덤100당 승리 +${formatKRW(fanBonus)}`);
-        const desc = `매주 고정 ${formatKRW(weekly)} · 승리 수당 ${formatKRW(winBonus)}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
+        const desc = `${st.league?"리그·명성 및 18주 환산 전 기준":"매주"} 고정 ${formatKRW(weekly)} · 승리 수당 ${formatKRW(winBonus)}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
         return {
           id: `sp_s${season}_${i}_${Math.random().toString(36).slice(2, 6)}`,
           name: `${b.brand} (${b.type})`,
@@ -3097,13 +3126,13 @@
                 <div class="grid ${!sc ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5 mt-2">
                   ${!sc ? `<button onclick="window.App.scoutPlayer('${p.id}', ${scoutCost}, false)" class="btn py-1.5 px-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold whitespace-nowrap">🔍 ${scoutCost === 0 ? '무료 조사' : formatKRW(scoutCost)}</button>` : ''}
                   <button onclick="window.App.openPlayerDetail('${p.id}')" class="btn py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 whitespace-nowrap">📋 상세</button>
-                  <button onclick="window.App.signFA('${p.id}', ${fee})" class="btn py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold whitespace-nowrap">✅ 영입</button>
+                  <button ${st.league&&!League.willing(p,null,st)?'disabled':''} onclick="window.App.signFA('${p.id}', ${fee})" class="btn py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold whitespace-nowrap">${st.league&&!League.willing(p,null,st)?'계약 거절':'✅ 영입'}</button>
                 </div>
 
                 <div class="mt-2">
                   <div class="flex items-center justify-between text-[11px] mb-1">
-                    <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">${sc ? `→ 최대 ${p.pot} (+${gap})` : '→ 최대 ??? (스카우트 필요)'}</span></span>
-                    <span class="text-slate-300">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
+                    <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">${sc ? `→ 최대 ${p.pot} (+${gap})` : '→ 예상 '+C.range(this.state,p).join('~')}</span></span>
+                    <span class="text-slate-300">계약 단가 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
                   </div>
                   <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden relative">
                     ${sc ? `<div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>` : ''}
@@ -3151,7 +3180,8 @@
         <div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
           <div>
             <h3 class="text-base font-extrabold text-emerald-300">💼 이적 센터 ${isTW ? '<span class="text-[11px] text-amber-300">(스토브리그 오픈)</span>' : '<span class="text-[11px] text-slate-400">(시즌 중 · 트레이드/역제안)</span>'}</h3>
-            <p class="text-xs text-slate-400">보유 자금: <b class="text-emerald-400">${formatKRW(st.money)}</b> · 로스터 ${st.roster.length}명</p>
+            <p class="text-xs text-slate-400">보유 자금: <b class="text-emerald-400">${formatKRW(st.money)}</b> · 로스터 ${st.roster.length}명</p><button class="btn text-xs font-bold text-sky-300 py-1" onclick="App.openSearch()">스카우트 보고서 열기 →</button>
+            ${st.league?League.marketLink():""}
           </div>
           <button onclick="window.App.closeModal()" class="btn px-3 py-1.5 rounded-lg bg-slate-800 text-xs font-bold whitespace-nowrap shrink-0">✕ 닫기</button>
         </div>
@@ -3220,7 +3250,7 @@
                     </div>
                     <div class="font-extrabold text-white">[${aiP.pos}] ${aiP.name} <span class="text-slate-400 font-normal">${aiP.age}세</span></div>
                     <div data-traits class="flex flex-wrap gap-1">${Traits.badges(aiP)}</div>
-                    <div class="text-[11px] text-amber-300">OVR ${aiP.ovr} → 최대 ${aiP.scouted ? `${aiP.pot} (${aiPg.g})` : '???'}</div>
+                    <div class="text-[11px] text-amber-300">OVR ${aiP.ovr} → 최대 ${aiP.scouted ? `${aiP.pot} (${aiPg.g})` : C.range(this.state,aiP).join('~')}</div>
                   </div>
                 </div>
                 <div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 flex items-center justify-between text-xs">
@@ -3306,11 +3336,12 @@
         this.toast('⚠️ 해당 선수가 더 이상 로스터에 없어 제안이 만료되었습니다.');
         return;
       }
+      if(st.league&&(st.roster[myIdx].retireYear||!League.willing(aiTeam.roster[aiIdx],aiTeam,st)))return this.toast('선수가 이적을 거절했습니다.');
       if (offer.cashToPlayer < 0 && st.money < -offer.cashToPlayer) {
         this.toast('지급할 현금이 부족합니다.');
         return;
       }
-      if (offer.cashToPlayer > 0 && aiTeam.budget < offer.cashToPlayer) {
+      if (offer.cashToPlayer > 0 && C.available(this.state,aiTeam) < offer.cashToPlayer) {
         this.toast('상대 구단 예산이 부족해 계약이 무산되었습니다.');
         st.incomingTrades.splice(idx, 1);
         this.save();
@@ -3327,6 +3358,7 @@
       aiTeam.budget -= offer.cashToPlayer;
       st.incomingTrades.splice(idx, 1);
 
+      H.move(st,aiP,Math.max(0,-offer.cashToPlayer));
       this.save();
       this.renderAll();
       this.openTransfer('incoming');
@@ -3355,7 +3387,7 @@
             const offer = this.getSellOffer(p);
             const isStarter = idx < 5;
             const lockRem = this.getSellLockRemaining(p);
-            const btnDisabled = !canSell || lockRem > 0;
+            const btnDisabled = !offer.price || !canSell || lockRem > 0;
             return `
               <div class="p-3 rounded-xl bg-slate-900/85 border border-slate-800 space-y-2">
                 <div class="flex items-center justify-between gap-2">
@@ -3369,7 +3401,7 @@
                   </div>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-300">
-                  <span>OVR <b class="text-amber-300">${p.ovr}</b> → 최대 ${p.pot} · 주급 <b class="text-rose-300">${formatKRW(p.salary)}</b>/주 절감</span>
+                  <span>OVR <b class="text-amber-300">${p.ovr}</b> → 최대 ${p.pot} · 연봉 <b class="text-rose-300">${formatKRW(9*p.salary)}</b> 절감</span>
                   <span class="text-[11px]">
                     매수 희망: <b class="text-sky-300">${offer.buyer.badge} ${offer.buyer.name}</b>
                     ${offer.isNeedBonus ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">🎯니즈 프리미엄</span>' : ''}
@@ -3395,6 +3427,7 @@
     },
 
     calcTradeEval(myP, aiP, aiTeam, cash) {
+      if(this.state.league&&(myP.retireYear||!League.willing(aiP,aiTeam,this.state)))return {allowed:false,blockReason:'선수가 이적을 거절했습니다.',ratio:0};
       const needs = getAiTeamNeeds(aiTeam);
 
       // 1) 포지션 규칙 검증: 5인 로스터 또는 해당 포지션 백업이 없는 팀은 동일 포지션끼리만 트레이드 가능
@@ -3554,7 +3587,7 @@
               ${isAce ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-bold whitespace-nowrap">🔒에이스</span>' : (isSTier ? '<span class="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold whitespace-nowrap">⭐핵심</span>' : '')}
             </div>
             <div class="mt-1.5 flex items-center justify-between text-[11px]">
-              <span class="font-bold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ ${canSee ? p.pot : '???'}</span></span>
+              <span class="font-bold text-amber-300">OVR ${p.ovr} <span class="text-slate-400 font-normal">→ ${canSee ? p.pot : C.range(this.state,p).join('~')}</span></span>
               <span class="text-slate-400">가치 <b class="text-emerald-300">${formatKRW(calcTradeValue(p))}</b></span>
             </div>
             <div class="grid grid-cols-3 gap-1 mt-1 text-center text-[10px] text-slate-300">
@@ -3642,7 +3675,7 @@
       if (myIdx < 0 || aiIdx < 0) return;
 
       if (tr.cash > 0 && st.money < tr.cash) { this.toast('지급할 현금이 부족합니다.'); return; }
-      if (tr.cash < 0 && aiTeam.budget < -tr.cash) { this.toast('상대 구단의 보유 자금이 부족합니다.'); return; }
+      if (tr.cash < 0 && C.available(this.state,aiTeam) < -tr.cash) { this.toast('상대 구단의 보유 자금이 부족합니다.'); return; }
 
       const myP = st.roster[myIdx];
       const aiP = aiTeam.roster[aiIdx];
@@ -3664,6 +3697,7 @@
       aiTeam.roster[aiIdx] = myP;
       st.money -= tr.cash;
       aiTeam.budget += tr.cash;
+      H.move(st,aiP,Math.max(0,tr.cash));
       tr.myPlayerId = null;
       tr.aiPlayerId = null;
       tr.cash = 0;
@@ -3684,8 +3718,10 @@
       }
       const idx = st.faPool.findIndex(p => p.id === id);
       if (idx < 0) return;
+      if(st.league&&!League.willing(st.faPool[idx],null,st))return this.toast('선수가 계약을 거절했습니다.');
+      if(fee!==calcFaFee(st.faPool[idx],st.facilities.scout))return this.toast("영입 비용을 다시 확인하세요.");
       const p = st.faPool.splice(idx, 1)[0];
-      p.contract = 2;
+      p.contract = 2; if(st.league){p.joinedYear=st.season;p.idle=0}
       p.sellLockUntil = this.getTotalWeek() + 3;
       st.money -= fee;
       if (st.roster.length < MAX_FIRST_TEAM) {
@@ -3695,12 +3731,15 @@
         st.academyRoster.push(p);
         this.toast(`✅ ${p.name} 영입 완료! (1군 만석으로 아카데미 2군 합류)`);
       }
+      H.move(st,p,fee);
       this.save();
       this.renderAll();
       this.openTransfer('fa');
     },
 
     initAuction() {
+      if(!this.isTransferWindow()||this.state.auctionDoneSeason===this.state.season)return;
+      if(this.state.pendingAuction){this.auction=this.state.pendingAuction;return;}
       const used = new Set([
         ...this.state.roster.map(p => p.name),
         ...this.state.faPool.map(p => p.name),
@@ -3725,7 +3764,7 @@
 
       this.auction = {
         player: preparePlayer({
-          id: 'auc_' + Math.random().toString(36).slice(2, 8),
+          id: H.unique(this.state,'auc_' + Math.random().toString(36).slice(2, 8)),
           name, pos, age: rand(19, 23),
           mech, macro, team, ovr, maxMech, maxMacro, maxTeam, pot,
           
@@ -3745,7 +3784,7 @@
         finished: false,
         winnerName: null,
         sliderVal: basePrice + 500
-      };
+      }; this.state.pendingAuction=this.auction;this.save();
     },
 
     renderAuctionBody() {
@@ -3798,8 +3837,8 @@
 
             <div>
               <div class="flex items-center justify-between text-[11px] mb-1">
-                <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-300 font-normal">${sc ? `→ 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})` : '→ 최대 ??? (스카우트 필요)'}</span></span>
-                <span class="text-slate-200">주급 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
+                <span class="font-extrabold text-amber-300">OVR ${p.ovr} <span class="text-slate-300 font-normal">${sc ? `→ 최대 ${p.pot} (+${Math.max(0, p.pot - p.ovr)})` : '→ 예상 '+C.range(this.state,p).join('~')}</span></span>
+                <span class="text-slate-200">계약 단가 <b class="text-emerald-300">${formatKRW(p.salary)}</b></span>
               </div>
               <div class="w-full h-2 bg-slate-900/80 rounded-full overflow-hidden relative">
                 ${sc ? `<div class="absolute inset-y-0 left-0 bg-amber-400/35 rounded-full" style="width:${p.pot}%"></div>` : ''}
@@ -3879,9 +3918,17 @@
       if (!this.isTransferWindow()) { this.toast('🔒 스토브리그에만 경매 입찰이 가능합니다.'); return; }
       const a = this.auction;
       if (!a || a.finished) return;
+      if((myBid>0||a.leaderId==='player')&&this.state.roster.length>=7&&this.state.academyRoster.length>=7)
+        return this.toast('낙찰 전 선수단에 빈자리를 확보하세요.');
+      if(!myBid&&a.leaderId==='player'&&this.state.money<a.highBid)return this.toast('기존 입찰액이 부족합니다.');
       if (myBid > 0 && myBid > this.state.money) {
         this.toast('보유 자금을 초과해 입찰할 수 없습니다.');
         return;
+      }
+      if(this.state.league)for(const bot of a.aiBidders){
+        const club=this.state.aiTeams.find(t=>t.id===bot.id);
+        bot.maxCap=Math.min(bot.maxCap,club?.budget||0);
+        if(a.leaderId===bot.id&&bot.maxCap<a.highBid){a.leaderId=null;a.leaderName='유찰'}
       }
       const base = a.highBid;
       const roundTitle = ['', '1차 탐색전', '2차 눈치싸움', '3차 최종 결전'][a.round];
@@ -3918,10 +3965,11 @@
       if (a.round >= 3 || (a.leaderId === 'player' && activeAIs.length === 0)) {
         a.finished = true;
         a.winnerName = a.leaderName;
-        this.state.auctionDoneSeason = this.state.season;
+        this.state.auctionDoneSeason = this.state.season; delete this.state.pendingAuction;
         if (a.leaderId === 'player') {
           if (!Array.isArray(this.state.academyRoster)) this.state.academyRoster = [];
           this.state.money -= a.highBid;
+          if(this.state.league)a.player.joinedYear=this.state.season;
           a.player.sellLockUntil = this.getTotalWeek() + 3;
           if (this.state.roster.length < MAX_FIRST_TEAM) {
             this.state.roster.push(a.player);
@@ -3932,15 +3980,23 @@
           } else {
             this.state.roster.push(a.player);
             this.toast(`🎉 S급 ${a.player.name} 낙찰 성공!`);
-          }
+          } H.move(this.state,a.player,a.highBid);
         } else {
+          if(this.state.league){
+            const club=this.state.aiTeams.find(t=>t.id===a.leaderId);
+            if(club&&club.budget>=a.highBid){
+              club.budget-=a.highBid;
+              a.player.joinedYear=this.state.season;
+              club.roster.push(a.player);H.sync(this.state);
+            }else if(!club)this.state.faPool.push(a.player);
+          }
           this.toast(`😢 ${a.winnerName}에게 낙찰되었습니다.`);
         }
         this.save();
         this.renderAll();
       } else {
         a.round++;
-        a.sliderVal = a.highBid + 500;
+        a.sliderVal = a.highBid + 500; this.save();
       }
       this.openTransfer('auction');
     },
@@ -3977,7 +4033,7 @@
               ? '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-extrabold">🔺버프</span>'
               : (netDelta < 0 ? '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 font-extrabold">🔻너프</span>' : '');
             return `
-              <button ${!isUnlocked ? 'disabled' : ''} onclick="window.App.openHeroDetail('${h.id}')" class="btn relative p-2.5 rounded-xl bg-slate-900/85 ${isUnlocked ? 'hover:border-cyan-400 border-slate-800' : 'opacity-45 border-slate-800/60'} border text-left flex flex-col items-center">
+              <button onclick="window.App.openHeroDetail('${h.id}')" class="btn relative p-2.5 rounded-xl bg-slate-900/85 ${isUnlocked ? 'hover:border-cyan-400 border-slate-800' : 'opacity-45 border-slate-800/60'} border text-left flex flex-col items-center">
                 ${isUnlocked ? badge : '<span class="absolute top-1.5 right-1.5 text-[9px] px-1 rounded bg-slate-800 text-slate-400 font-bold">🔒미출시</span>'}
                 <img src="${window.SpriteEngine.getUrl(h.id)}" class="w-14 h-14 pixel-art ${!isUnlocked ? 'grayscale' : ''}" />
                 <div class="font-extrabold text-xs text-white mt-1">${h.name}</div>
@@ -4036,17 +4092,17 @@
             ${bar('체력', h.hp, 3600, 'bg-emerald-500')}
             ${bar('공격력', h.atk, 240, 'bg-rose-500')}
             ${bar('공속', h.aspd, 1.5, 'bg-amber-400')}
-            ${bar('사거리', h.range, 180, 'bg-sky-400')}
+            ${bar('사거리', h.range, 190, 'bg-sky-400')}${bar('이속', h.spd, 130, 'bg-teal-400')}
           </div>
 
           <div class="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
             <div><span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-bold mr-1">패시브</span> <span class="text-slate-200">${h.passive}</span></div>
             <div><span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold mr-1">Q</span> <b class="text-white">${h.q.name}:</b> <span class="text-slate-300">${h.q.desc}</span></div>
-            <div><span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold mr-1">R 궁극기</span> <b class="text-white">${h.r.name}:</b> <span class="text-slate-300">${h.r.desc}</span></div>
+            <div><span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 font-bold mr-1">R 궁극기</span> <b class="text-white">${h.r.name}:</b> <span class="text-slate-300">${h.r.desc.replace('최대 0명 공격력 0% 피해 + ','')}</span></div>
           </div>
 
           <div class="space-y-2">
-            ${talRow(4, h.talents.lv4)}
+            ${this.guide75(h)}${talRow(4, h.talents.lv4)}
             ${talRow(7, h.talents.lv7)}
             ${talRow(10, h.talents.lv10)}
           </div>
@@ -4125,7 +4181,7 @@
                     </div>
                     <span class="font-mono text-[11px] font-extrabold text-slate-200 shrink-0">${u.kills || 0} / ${u.deaths || 0}</span>
                   </div>
-                  ${u.masteryGain!=null?`<div class="text-[10px] text-sky-300">숙련도 ${M.info(u.mastery).grade} ${u.mastery} → ${M.info(u.masteryAfter).grade} ${u.masteryAfter} (+${u.masteryGain}) · 경기분</div>`:''}
+                  ${this.log75(u)}${u.masteryGain!=null?`<div class="text-[10px] text-sky-300">숙련도 ${M.info(u.mastery).grade} ${u.mastery} → ${M.info(u.masteryAfter).grade} ${u.masteryAfter} (+${u.masteryGain}) · 경기분</div>`:''}
                   <div class="grid grid-cols-2 gap-2 text-[10px]">
                     <div>
                       <div class="flex justify-between text-slate-400 mb-0.5"><span>⚔️ 딜량</span><b class="text-rose-300 font-mono">${dmg.toLocaleString()}</b></div>
@@ -4192,7 +4248,7 @@
       if (!dr) return;
       const starters = this.state.roster.slice(0, 5);
       const aLv = this.state.facilities.analyst || 1;
-      const done = dr.step >= dr.seq.length;
+      const done = dr.step >= dr.seq.length;dr.locked=done;
       const curTurn = done ? null : dr.seq[dr.step];
       const curPlayer = (!done && curTurn.team === 'blue' && curTurn.type === 'pick') ? starters[dr.bluePicks.length] : null;
       const used = new Set([...dr.blueBans, ...dr.redBans, ...dr.bluePicks, ...dr.redPicks]);
@@ -4200,7 +4256,7 @@
       const prevY = window.scrollY;
       const el = document.getElementById('screen-draft');
       el.innerHTML = `
-        <div class="card p-3 space-y-3">
+        <div class="card p-3 space-y-3">${this.advice(dr,used,curPlayer)}${this.draft75(dr)}
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div class="text-[11px] font-bold text-amber-300">${dr.matchLabel}</div>
@@ -4264,9 +4320,10 @@
                 const hid = dr.bluePicks[i];
                 const h = hid ? D.HERO_MAP[hid] : null;
                 return `
-                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 text-xs bg-slate-900/80 rounded-lg px-2 py-1 border ${curPlayer && curPlayer.id === p.id ? 'border-amber-400' : 'border-slate-800'}">
+                  <div class="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-0.5 text-xs bg-slate-900/80 rounded-lg px-2 py-1 border ${curPlayer && curPlayer.id === p.id ? 'border-amber-400' : 'border-slate-800'}">
                     <span class="text-[11px] sm:text-xs text-slate-200 whitespace-nowrap"><b class="text-sky-400">${p.pos}</b> ${p.name}</span>
                     ${h ? `<span class="flex items-center gap-1 font-bold text-[11px] sm:text-xs text-sky-300 shrink-0"><img src="${window.SpriteEngine.getUrl(h.id)}" class="w-4 h-4 sm:w-5 sm:h-5 pixel-art" />${h.name}</span><span class="text-[10px]">${this.masteryBadge(p,h.id)}</span>` : '<span class="text-[10px] text-slate-600">대기</span>'}
+                  ${h?this.card75(p,h,true,done):''}
                   </div>
                 `;
               }).join('')}
@@ -4289,6 +4346,7 @@
                       ${!h && mTxt ? `<div class="text-[9px] text-rose-300/80 truncate">모스트: ${mTxt}</div>` : ''}
                     </div>
                     ${h ? `<span class="flex items-center gap-1 font-bold text-[11px] sm:text-xs text-rose-300 shrink-0"><img src="${window.SpriteEngine.getUrl(h.id)}" class="w-4 h-4 sm:w-5 sm:h-5 pixel-art" />${h.name}</span><span class="text-[10px]">${this.masteryBadge(p,h.id)}</span>` : '<span class="text-[10px] text-slate-600 shrink-0">대기</span>'}
+                  ${h?this.card75(this.preview75(p,h,dr),h,true,true):''}
                   </div>
                 `;
               }).join('')}
@@ -4315,6 +4373,7 @@
               </button>
             </div>
 
+            ${dr.selectedHero?(curPlayer?this.card75(curPlayer,D.HERO_MAP[dr.selectedHero],true):this.guide75(D.HERO_MAP[dr.selectedHero])):''}
             <div class="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
               ${this.getUnlockedHeroes().map(h => {
                 const isUsed = used.has(h.id);
@@ -4390,7 +4449,7 @@
           return avail.filter(a=>group.includes(a.role)).length>[...own,...opp].filter(p=>getPosAllowedRoles(p.pos).includes(h.role)).length;
         });
         const options=wide.length && Math.random()<.19?wide:candidates;
-        const threats=options.map(h=>({id:h.id,score:Math.max(...opp.map(p=>M.value(p,h.id)))
+        const threats=options.map(h=>({id:h.id,score:Math.max(...opp.map(p=>M.value(p,h.id)+S75.rating(p,h,[],[],diff.level)))
           - .3*Math.max(...own.map(p=>M.value(p,h.id))) + Math.random()*9}));
         threats.sort((a,b)=>b.score-a.score);
         return Math.random()<diff.aiTargetBanChance?threats[0].id:pick(options).id;
@@ -4398,7 +4457,7 @@
       const allies=pickedIds.map(id=>D.HERO_MAP[id]);
       const enemies=(blue?dr.redPicks:dr.bluePicks).map(id=>D.HERO_MAP[id]);
       return chooseHero(own[pickedIds.length],avail,allies,enemies,dr.map.name,
-        blue?10:diff.noise).id;
+        blue?10-(C.precision(this.state)-44)/15:diff.noise*(dr.opponent.staff?1-(C.precision(dr.opponent)-44)/180:1)).id;
     },
 
     processAiDraftStep() {
@@ -4433,7 +4492,7 @@
         }
         dr.step++;
       }
-      dr.selectedHero = null;
+      dr.selectedHero = null;dr.locked=true;
       if (!silent) this.renderDraft();
     },
 
@@ -4458,19 +4517,21 @@
       const campus = this.getFacilityCampusTier();
       const baseTac = this.getCoachTactic();
       const fit = this.evaluateTacticFit(baseTac.key, dr.bluePicks);
+      dr.locked=true;
+      dr.redPicks.forEach((id,i)=>S75.plan(this.state,dr.opponent.roster[i],id,dr.redPicks,dr.bluePicks));
       const tactic = { ...baseTac, fitBonus: fit.bonus };
       return {
-        teamName: this.getMyTeamName(),
+        showPowers:!this.state.hidePowers, teamName: this.getMyTeamName(),
         matchKey: dr.matchKey, mode:this.getCurrentWeekMatch().mode,
         map: dr.map,
         opponent: dr.opponent,
         redPlan:this.opponentPlan(dr.redPicks),
         tactic,
-        expBonus: 1 + (aLv - 1) * 0.06 + campus.expMult,
+        expBonus: 1 + Math.min(4,aLv - 1) * 0.06 + campus.expMult,
         bluePicks: starters.map((p, i) => {
           const hero = D.HERO_MAP[dr.bluePicks[i]];
-          const mapBonus = (hero && hero.bestMap === dr.map.name && aLv >= 2) ? Math.min(4, Math.floor(aLv / 2)) : 0;
-          const peakCondBonus = (p.cond >= 92 && lLv >= 2) ? Math.min(3, Math.floor(lLv / 3) + 1) : 0;
+          const mapBonus = (hero && hero.bestMap === dr.map.name && aLv >= 2) ? Math.min(2, Math.floor(aLv / 2)) : 0;
+          const peakCondBonus = (p.cond >= 92 && lLv >= 2) ? Math.min(2, Math.floor(lLv / 3) + 1) : 0;
           const effPlayer = (mapBonus || peakCondBonus)
             ? { ...p, ovr: Math.min(99, p.ovr + mapBonus + peakCondBonus) }
             : p;
@@ -4510,10 +4571,13 @@
         const p=players.get(u.playerId);
         if (!p || seen.has(p.id)) continue;
         seen.add(p.id);
-        u.masteryGain=awardAppearance(p,u.heroId,cur.mode,(u.team==='blue')===res.win,u===mvp);
+        u.masteryGain=awardAppearance(p,u.heroId,cur.mode,(u.team==='blue')===res.win,u===mvp,u.team==='blue'?this.state:cur.opponent);
         u.masteryAfter=p.mastery[u.heroId];
+        const record=(p.heroRecord??={})[u.heroId]??=[0,0];
+        record[0]++;if((u.team==='blue')===res.win)record[1]++;
       }
       this.state.lastMasteryMatch=key;
+      if(this.draft)this.draft.locked=false;
       return true;
     },
 
@@ -4527,6 +4591,7 @@
         picks[side].push(h);
         used.add(h.id);
       }
+      teams.forEach((t,j)=>t.roster.forEach((p,i)=>S75.plan(this.state,p,picks[j][i].id,picks[j].map(h=>h.id),picks[1-j].map(h=>h.id))));
       const ratings=teams.map((t,side)=>t.roster.map((p,i)=>
         p.ovr*(1+Traits.combat(p,picks[side][i].role,M.info(M.value(p,picks[side][i].id)).percent,
           t.roster,mode,this.getWeekKey()+'/'+mode+'/'+a.id+'/'+b.id).bonus/100)*(1+(p.cond-90)*.002)));
@@ -4534,7 +4599,8 @@
       const winner=strength(0)>=strength(1)?0:1;
       const star=ratings[winner].indexOf(Math.max(...ratings[winner]));
       teams.forEach((t,side)=>t.roster.forEach((p,i)=>
-        awardAppearance(p,picks[side][i].id,mode,side===winner,side===winner && i===star)));
+        awardAppearance(p,picks[side][i].id,mode,side===winner,!this.state.league && side===winner && i===star,t)));
+      teams.forEach((t,side)=>t.roster.forEach(p=>H.appearance(this.state,p,t.id,mode,side===winner)));
       return teams[winner].id;
     },
 
@@ -4544,11 +4610,14 @@
       this.renderAll();
     },
 
-    nextCondition(p,starter,win,lounge,medical,streak){
-      if(!starter)return Math.min(100,p.cond+6+Math.round(lounge*1.5));
+    nextCondition(p,starter,win,owner,streak=0){
+      if(!starter)return Math.min(100,p.cond+7);
       const cost=win?2:Traits.has(p,'강철 멘탈')?3:5;
-      const recovery=3+Math.min(4,lounge-1)+Math.floor(medical/2)+(p.cond<88?3:0);
-      return clamp(Math.round(p.cond+recovery-Traits.fatigue(p,cost-streak)),45,100);
+      return clamp(+(p.cond+3+(p.cond<88?3:0)-C.loss(owner,p,cost-streak)).toFixed(2),45,100);
+
+
+
+
     },
 
     weeklyTraining() {
@@ -4556,15 +4625,15 @@
       if(st.trainingWeek===week || st.phase!=='regular') return;
       const pool=this.getUnlockedHeroes();
       const diff=this.getDiffConfig();
-      const train=(p,ai,mood)=>{
+      const train=(p,ai,mood,owner)=>{
         p.cond=Math.min(100,p.cond+mood);
         const inRole=pool.filter(h=>getPosAllowedRoles(p.pos).includes(h.role));
         const ranked=strongest(p,inRole.length?inRole:pool);
         let {goal,heroId}=p.training;
         if(ai || (st.autoCare && goal==='basic')){
-          const aim=ranked.find(h=>p.mastery[h.id]<90)||ranked.find(h=>p.mastery[h.id]<100);
+          const aim=ranked.find(h=>p.mastery[h.id]>=75&&p.mastery[h.id]<90)||ranked.find(h=>p.mastery[h.id]<100);
           const focus=ai?TraitsRandom(p.id,week)<diff.focus:true;
-          goal=p.cond<86?'rest':aim&&focus?'main':'basic';
+          goal=p.cond<(ai?86:89)?'rest':aim&&focus?'main':'basic';
           heroId=goal==='main'?aim.id:null;
           if(ai)p.training={goal,heroId};
         }
@@ -4578,28 +4647,33 @@
         const target=focus ? pool.find(h=>h.id===heroId)
           : goal==='position' ? ranked.at(-1) : ranked[(st.week-1)%Math.min(3,ranked.length)];
         if (!target) return;
-        const delta=M.improve(p,target.id,(focus?3:1)*Traits.xp(p,target.id,true));
+        const delta=M.improve(p,target.id,(focus?3:1)*C.mastery(owner,p,target.id,true));
         Traits.train(p);
         // A lighter schedule after consecutive basic weeks. Directed training
         // (including AI management) has a full workload. No activity is spent.
-        const light=!ai && !st.autoCare && goal==='basic' && st.roster.includes(p)
-          && p.lastTraining?.week===week-1 && p.lastTraining.goal==='basic'
+        const light=!ai && (st.autoCare && p.training.goal==='basic' || goal==='basic') && st.roster.includes(p)
+          && p.lastTraining?.week===week-(st.league?2:1) && (st.autoCare||p.lastTraining.goal==='basic')
           && st.activityDoneWeek!==week;
         const recovery=light?Math.min(2,Math.max(0,96-p.cond)):0;
         p.cond+=recovery;
         p.lastTraining={week,goal,heroId:target.id,delta};
         if(recovery)p.lastTraining.recovery=recovery;
       };
-      const squad=(players,ai)=>{
-        const mood=Traits.mood(players);
-        players.forEach(p=>train(p,ai,mood));
+      const squad=(players,ai,owner)=>{
+        const mood=C.recover(owner,players);
+        players.forEach(p=>train(p,ai,mood,owner));
       };
-      squad(st.roster,false);
-      squad(st.academyRoster,false);
+      squad(st.roster,false,st);
+      squad(st.academyRoster,false,st);
+
+
+
+
+
       for(const t of st.aiTeams){
         const starters=new Set(this.getAiStarters(t));
-        for(const p of t.roster)p.cond=this.nextCondition(p,starters.has(p),!p.development.losses,1,1,0);
-        squad(t.roster,true);
+        for(const p of t.roster)p.cond=this.nextCondition(p,starters.has(p),!p.development.losses,t);
+        squad(t.roster,true,t);
       }
       st.trainingWeek=week;
     },
@@ -4608,7 +4682,7 @@
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
       if(!this.settleMastery(cur,res)) return;
-      this.recordHeroMatchStats(res);
+      this.recordHeroMatchStats(res); H.battle(this.state,cur,res,matchMvp(res.units));
       if (cur.mode === 'playoff') { this.handlePlayoffMatch(res, cur); return; }
       if (cur.mode === 'masters') { this.handleMastersMatch(res, cur); return; }
 
@@ -4630,7 +4704,7 @@
         if (m === cur.myMatch) return;
         const ta = st.aiTeams.find(t => t.id === m.a);
         const tb = st.aiTeams.find(t => t.id === m.b);
-        const wonA=this.simulateLeagueFixture(this.getTeamById(m.a),this.getTeamById(m.b),'regular')===m.a;
+        const wonA=m.winner?m.winner===m.a:this.simulateLeagueFixture(this.getTeamById(m.a),this.getTeamById(m.b),'regular')===m.a;
         const winTeam = wonA ? ta : tb;
         const loseTeam = wonA ? tb : ta;
         winTeam.wins++;
@@ -4644,13 +4718,13 @@
 
       const fin = this.calcWeeklyIncomeBreakdown(res.win, hasBlueMvp);
       const net = fin.net;
-      st.money += net;
+      st.money += net; st.lastFinance={...fin,season:st.season,week:st.week};
 
       const campus = this.getFacilityCampusTier();
       const mktLv = st.facilities.marketing || 1;
       if (res.win) {
         st.winStreak = (st.winStreak || 0) + 1;
-        st.fanBase = clamp((st.fanBase || 100) + Traits.fans(st.roster.slice(0,5),10 + mktLv * 2 + (st.winStreak >= 2 ? 5 : 0)), 50, campus.fanCap);
+        st.fanBase = clamp((st.fanBase || 100) + Traits.fans(st.roster.slice(0,5),(st.league?st.rep/10:10) + mktLv * 2 + (st.winStreak >= 2 ? 5 : 0)), 50, campus.fanCap);
       } else {
         st.winStreak = 0;
         st.fanBase = clamp((st.fanBase || 100) - 4, 50, campus.fanCap);
@@ -4658,15 +4732,15 @@
 
       const diff = this.getDiffConfig();
       const trainLv = st.facilities.train || 1;
-      const loungeLv = st.facilities.lounge || 1;
-      const medLv = st.facilities.medical || 1;
+
+
       const streakFatigue = (st.winStreak || 0) >= diff.winStreakPenaltyStart ? -3 : 0;
       const growthLogs = [];
       st.roster.forEach((p, idx) => {
         const isStarter = idx < 5;
-        p.cond=this.nextCondition(p,isStarter,res.win,loungeLv,medLv,streakFatigue);
-        let chance = diff.playerGrowBase + trainLv * diff.playerTrainStep + (Traits.has(p,'연습벌레') ? 0.10 : 0) + (p.age <= 21 ? 0.08 : 0);
-        chance*=Traits.growth(p,st.roster);
+        if(st.league&&st.week%2)return; p.cond=this.nextCondition(p,isStarter,res.win,st,streakFatigue);
+        let chance = diff.playerGrowBase + diff.playerTrainStep + (Traits.has(p,'연습벌레') ? 0.10 : 0) + (p.age <= 21 ? 0.08 : 0);
+        chance*=C.growth(st,p)/(1+(p.ovr<diff.highOvrThreshold?Math.max(0,trainLv-3)*.04:0));
         if (p.ovr >= diff.highOvrThreshold) chance *= 0.45;
         if (Math.random() < chance && p.ovr < p.pot) {
           const statKeys = [['mech', 'maxMech'], ['macro', 'maxMacro'], ['team', 'maxTeam']];
@@ -4691,12 +4765,21 @@
         }
       });
 
-      this.processAiWeeklyGrowth();
-      const acadRes = this.runAcademyWeeklyMatches();
-      this.weeklyTraining();
+      if(!st.league||!(st.week%2))this.processAiWeeklyGrowth();
+      const acadRes = st.league&&st.week%2?null:this.runAcademyWeeklyMatches();
+      if(!st.league||!(st.week%2))this.weeklyTraining();
+      C.resolve(st,({id,age,pos,ovr,pot,r})=>{
+        const pool=this.getUnlockedHeroes().filter(h=>getPosAllowedRoles(pos).includes(h.role));
+        const most=[];
+        while(pool.length&&most.length<2)most.push(pool.splice(r(0,pool.length-1),1)[0].id);
+        const name=D.PRO_NAMES[r(0,D.PRO_NAMES.length-1)]+'·'+C.week(st);
+        return preparePlayer({id,name,age,pos,ovr,pot,most,mech:ovr,macro:ovr,team:ovr,maxMech:pot,maxMacro:pot,maxTeam:pot,
+          cond:90,contract:2,scouted:false,acadExp:0,acadGames:0,acadWins:0},new Set(st.unlockedHeroes),true);
+      }); H.weekly(st);
+      if(st.league) League.payAI(st); else C.weekly(st);
 
       st.week++;
-      const regularOver = st.week > REG_WEEKS;
+      const regularOver = st.week > (st.league?18:9);
       const newOffer = !regularOver ? this.generateIncomingTradeOffer(false) : null;
       this.save();
       if (silent) return;
@@ -4724,11 +4807,11 @@
           <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
             <div class="font-extrabold text-sky-300">💰 주간 재정 정산 (팬덤 ♥ ${st.fanBase}/${campus.fanCap})</div>
             <div class="flex justify-between"><span>스폰서 고정 + 승리 수당</span><b class="text-emerald-400">+${formatKRW(fin.sponsorFixed + fin.winBonus)}</b></div>
-            <div class="flex justify-between"><span>🎟️ 중계권 &amp; 경기장 입장권</span><b class="text-emerald-400">+${formatKRW(fin.ticketBroadcast)}</b></div>
+            ${[['관중 입장료',fin.tickets],['방송 중계권',fin.broadcast],['리그 지원금',fin.league]].map(([label,v])=>`<div class="flex justify-between"><span>${label}</span><b class="text-emerald-400">+${formatKRW(v)}</b></div>`).join('')}
             <div class="flex justify-between"><span>🛍️ 굿즈 &amp; 캠퍼스 수익</span><b class="text-emerald-400">+${formatKRW(fin.merch)}</b></div>
             ${(fin.streakBonus + fin.mvpBonus + fin.starBonus) > 0 ? `<div class="flex justify-between"><span>🔥 연승 · MVP · 스타 보너스</span><b class="text-amber-300">+${formatKRW(fin.streakBonus + fin.mvpBonus + fin.starBonus)}</b></div>` : ''}
-            <div class="flex justify-between"><span>선수단 주급 지출</span><b class="text-rose-400">-${formatKRW(fin.totalSalary)}</b></div>
-            ${fin.reserveCost > 0 ? `<div class="flex justify-between"><span>구단 운영비 (보호액 초과분 2%)</span><b class="text-rose-400">-${formatKRW(fin.reserveCost)}</b></div>` : ''}
+            <div class="flex justify-between"><span>선수단 급여 지출</span><b class="text-rose-400">-${formatKRW(fin.totalSalary)}</b></div>
+            <div class="flex justify-between"><span>코치 급여</span><b class="text-rose-400">−${formatKRW(fin.coachPay)}</b></div>
             ${fin.upkeep > 0 ? `<div class="flex justify-between"><span>🏢 구단 시설 유지비</span><b class="text-rose-400">-${formatKRW(fin.upkeep)}</b></div>` : ''}
             ${fin.luxuryTax > 0 ? `<div class="flex justify-between"><span>⚖️ 샐러리캡(${formatKRW(fin.salaryCap)}) 초과 사치세</span><b class="text-rose-400">-${formatKRW(fin.luxuryTax)}</b></div>` : ''}
             <div class="flex justify-between pt-1 border-t border-slate-800"><span>주간 순수익</span><b class="${net >= 0 ? 'text-emerald-300' : 'text-rose-400'}">${net >= 0 ? '+' : ''}${formatKRW(net)}</b></div>
@@ -4768,7 +4851,7 @@
         this.toast('정규 시즌 진행 중에만 사용할 수 있습니다.');
         return;
       }
-      while (st.week <= REG_WEEKS) {
+      while (st.week <= (st.league?18:9)) {
         if (!this.getCurrentWeekMatch()) break;
         this.startDraft(true);
         this.autoCompleteDraft(true);
@@ -4788,13 +4871,13 @@
         t.roster.forEach(p => {
           if (p.ovr >= p.pot) return;
           const ageMult = p.age <= 21 ? 1.25 : (p.age <= 24 ? 1.0 : 0.65);
-          const ch = diff.aiWeeklyGrowChance * tierMult * ageMult * Traits.growth(p,t.roster);
+          const ch = diff.aiWeeklyGrowChance * (t.policy===1&&p.age<=23?1.18:t.policy===4?1.1:1) * tierMult * ageMult * C.growth(t,p);
           if (Math.random() < ch) {
             const [k, mk] = pick([['mech', 'maxMech'], ['macro', 'maxMacro'], ['team', 'maxTeam']]);
             if (p[k] < p[mk]) {
               p[k]++;
               p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
-              p.salary = calcMarketSalary(p.ovr, p.pot, p);
+              if(!st.league)p.salary = calcMarketSalary(p.ovr, p.pot, p);
             }
           }
         });
@@ -4817,8 +4900,8 @@
       const medLv = st.facilities.medical || 1;
       st.roster.forEach((p, idx) => {
         if (idx < 5) {
-          const delta = (win ? -2 : (p.trait === '강철 멘탈' ? -3 : -5)) + Math.floor((loungeLv + medLv) / 3);
-          p.cond = clamp(p.cond - Math.round(Traits.fatigue(p,Math.max(1,-delta))), 45, 100);
+          const delta = (win ? -2 : (p.trait === '강철 멘탈' ? -3 : -5));
+          p.cond=clamp(+(p.cond-C.loss(st,p,-delta)).toFixed(2),45,100);
         } else {
           p.cond = clamp(p.cond + 3 + loungeLv + Math.floor(medLv / 2), 45, 100);
         }
@@ -4919,6 +5002,7 @@
     // ==================== 정규 종료 -> 플레이오프(4강 단판 / 결승 Bo3) -> 국제 마스터즈(4강 단판 / 결승 Bo3) -> 스토브리그 ====================
     finishRegularSeason() {
       const st = this.state;
+      if(st.phase!=='regular'||st.week<=9)return;
       const standings = this.getStandings();
       const myRank = standings.findIndex(t => t.id === 'player') + 1;
       const prizes = [12000, 9000, 7000, 5500, 4000, 3200, 2600, 2000, 1500, 1000];
@@ -4971,7 +5055,7 @@
         st.playoff.semis[0].winner = simMatch(top4[0], top4[3]);
         st.playoff.semis[1].winner = simMatch(top4[1], top4[2]);
         st.playoff.champion = simMatch(st.playoff.semis[0].winner, st.playoff.semis[1].winner);
-        this.getTeamById(st.playoff.champion).roster.forEach(Traits.champion);
+        this.getTeamById(st.playoff.champion).roster.forEach(Traits.champion); H.champion(st,st.playoff.champion,'playoff');
         st.playoff.finished = true;
         this.recordSeasonHistory(myRank, '플레이오프 탈락');
         this.enterTransferWindow(`정규 ${myRank}위 (상금 +${formatKRW(prize)}) · 리그 우승: ${this.getTeamById(st.playoff.champion).name}`);
@@ -5053,7 +5137,7 @@
         const seriesScoreStr = `${f.scoreA}:${f.scoreB}`;
         f.winner = playerWonSeries ? 'player' : cur.opponent.id;
         po.champion = f.winner;
-        this.getTeamById(f.winner).roster.forEach(Traits.champion);
+        this.getTeamById(f.winner).roster.forEach(Traits.champion); H.champion(st,f.winner,'playoff');
         po.finished = true;
         po.leagueSeriesScore = seriesScoreStr;
 
@@ -5094,7 +5178,7 @@
         champion: null,
         finished: false
       };
-      st.phase = 'masters';
+      st.phase = 'masters'; H.sync(st);
       this.save();
       this.renderAll();
 
@@ -5198,7 +5282,7 @@
         const seriesScoreStr = `${f.scoreA}:${f.scoreB}`;
         f.winner = playerWonSeries ? 'player' : cur.opponent.id;
         ms.champion = f.winner;
-        this.getTeamById(f.winner).roster.forEach(Traits.champion);
+        this.getTeamById(f.winner).roster.forEach(Traits.champion); H.champion(st,f.winner,'masters');
         ms.finished = true;
 
         if (playerWonSeries) {
@@ -5218,12 +5302,15 @@
     recordSeasonHistory(rank, result) {
       const st = this.state;
       if (!st.trophies) st.trophies = { league: 0, masters: 0, history: [] };
+      if(st.trophies.history.some(x=>x.season===st.season))return;
+      H.finish(st,rank);
       const awards = this.computeSeasonAwards();
       st.trophies.history.push({ season: st.season, rank, record: `${st.wins}승 ${st.losses}패`, result, awards });
     },
 
     enterTransferWindow(summaryMsg, lastRes = null, lastMeta = '', lastSeries = null) {
       const st = this.state;
+      if(st.phase==='transfer')return;
       st.phase = 'transfer';
       // 스토브리그 진입 시 FA 풀 리프레시
       const used = new Set([
@@ -5232,9 +5319,10 @@
       ]);
       const namePool = D.PRO_NAMES.filter(n => !used.has(n)).sort(() => Math.random() - 0.5);
       const scoutLv = st.facilities.scout || 1;
+      if(!st.league){
       st.faPool = Array.from({ length: 10 }, (_, i) => {
         const fp = createPlayer(namePool, D.POSITIONS[i % 5], 64, 80, 18, 26, 1);
-        if (scoutLv >= 2 && Math.random() < (scoutLv - 1) * 0.06) {
+        if ((scoutLv >= 2 || C.scout(st)>0) && Math.random() < (scoutLv - 1) * 0.06+C.scout(st)/100) {
           const boost = rand(4, 9);
           fp.maxMech = clamp(fp.maxMech + boost, fp.mech, 99);
           fp.maxMacro = clamp(fp.maxMacro + boost, fp.macro, 99);
@@ -5244,9 +5332,11 @@
         }
         return fp;
       });
+      }
       this.generateIncomingTradeOffer(true);
       this.auction = null;
       this.renewal = null;
+      H.sync(st);
       this.save();
       this.renderAll();
 
@@ -5265,7 +5355,7 @@
               <div class="p-3 rounded-xl bg-indigo-950/40 border border-indigo-400/40 space-y-1">
                 <div class="font-extrabold text-amber-300">🏅 시즌 ${st.season} 어워드</div>
                 <div class="text-slate-200">👑 <b>시즌 MVP:</b> <span class="text-amber-300">${aw.mvp}</span></div>
-                <div class="text-slate-200">⚔️ <b>최다 킬:</b> <span class="text-rose-300">${aw.killer}</span></div>
+                <div class="text-slate-200">⚔️ <b>최다 킬:</b> <span class="text-rose-300">${aw.killer}</span></div>${this.awardBox(st.book.years.at(-1))}
                 <div class="text-slate-200">🌟 <b>최고 승률 영웅:</b> <span class="text-cyan-300">${aw.bestHero}</span></div>
               </div>
             `;
@@ -5282,6 +5372,11 @@
     },
 
     // ==================== 스토브리그 만료 선수 재계약 ====================
+    renewalAsk(st,p,diff){
+      const markup=p.ovr>=77?diff.renewalStarMarkup:1;
+      const ask=calcMarketSalary(p.ovr,p.pot,p)*Traits.renewal(p)*C.negotiate(st)*markup*(.96+TraitsRandom(p.id,st.season)*.18);
+      return Math.max(120,Math.round(ask/5)*5);
+    },
     syncRenewalState() {
       const st = this.state;
       if (!st || st.phase !== 'transfer') return;
@@ -5293,9 +5388,9 @@
           this.renewal = st.renewalState;
         } else {
           const diff = this.getDiffConfig();
-          const expiring = allMyPlayers.filter(p => p.contract <= 1).map(p => {
-            const starCompetition = p.ovr >= 77 ? diff.renewalStarMarkup : 1.0;
-            const baseReq = Math.max(120, Math.round((calcMarketSalary(p.ovr, p.pot, p) * Traits.renewal(p) * starCompetition * (0.96 + TraitsRandom(p.id,st.season) * 0.18)) / 5) * 5);
+          const expiring = allMyPlayers.filter(p => p.contract <= 1||p.retireYear===st.season).map(p => {
+
+          const baseReq=this.renewalAsk(st,p,diff);
             return {
               playerId: p.id, oldSalary: p.salary, baseReq, years: 1, cutTries: 0,
               status: 'pending', dealType: null, finalSalary: null
@@ -5313,8 +5408,8 @@
       allMyPlayers.forEach(p => {
         if (p.contract <= 1 && !trackedIds.has(p.id)) {
           const diff = this.getDiffConfig();
-          const starCompetition = p.ovr >= 77 ? diff.renewalStarMarkup : 1.0;
-          const baseReq = Math.max(120, Math.round((calcMarketSalary(p.ovr, p.pot, p) * Traits.renewal(p) * starCompetition * (0.96 + TraitsRandom(p.id,st.season) * 0.18)) / 5) * 5);
+
+          const baseReq=this.renewalAsk(st,p,diff);
           this.renewal.items.push({
             playerId: p.id, oldSalary: p.salary, baseReq, years: 1, cutTries: 0,
             status: 'pending', dealType: null, finalSalary: null
@@ -5325,7 +5420,7 @@
       // Honor signed deals. At the next expiry, replace retiring veterans in place.
       for (const item of this.renewal.items) {
         const p = allMyPlayers.find(x => x.id === item.playerId);
-        if (p && p.age >= 35 && item.status === 'pending') item.status = 'retiring';
+        if (p && (st.league?p.retireYear===st.season:p.age >= 35) && item.status === 'pending') item.status = 'retiring';
       }
       st.renewalState = this.renewal;
       const allDone = this.renewal.items.every(i => i.status !== 'pending');
@@ -5392,7 +5487,7 @@
                   ${item.status === 'released' ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-rose-700 text-white font-bold">방출됨</span>' : ''}
                 </div>
                 <div class="text-xs text-slate-300">
-                  ${item.status === 'signed' ? '확정 주급' : '요구 주급'}: ${formatKRW(item.oldSalary)} → <b class="${diff <= 0 ? 'text-emerald-400' : 'text-amber-300'}">${formatKRW(displaySalary)} (${diff >= 0 ? '+' : ''}${formatKRW(diff)})</b>
+                  ${item.status === 'signed' ? '확정 계약 단가' : '요구 계약 단가'}: ${formatKRW(item.oldSalary)} → <b class="${diff <= 0 ? 'text-emerald-400' : 'text-amber-300'}">${formatKRW(displaySalary)} (${diff >= 0 ? '+' : ''}${formatKRW(diff)})</b>
                 </div>
                 ${item.status === 'pending' ? `
                   <div class="flex flex-wrap gap-1.5 pt-1">
@@ -5463,20 +5558,23 @@
 
     startNextSeason() {
       const st = this.state;
+      if(st.phase!=='transfer')return;
       this.syncRenewalState();
       if (st.renewalDoneSeason !== st.season) {
         this.toast('✍️ 먼저 만료 선수 재계약(또는 방출)을 완료해 주세요.');
         this.openRenewalModal();
         return;
       }
+      H.retireStart(st);
       const medLv = st.facilities.medical || 1;
       const releasedIds = new Set((this.renewal ? this.renewal.items : []).filter(i => i.status === 'released').map(i => i.playerId));
+      if(st.league)League.release(st,releasedIds);
       st.roster = st.roster.filter(p => !releasedIds.has(p.id));
       st.academyRoster = (st.academyRoster || []).filter(p => !releasedIds.has(p.id));
       [...st.roster, ...st.academyRoster].forEach(p => {
         Traits.season(p,'player',st.season);
         const wasRenewed = this.renewal && this.renewal.items.some(i => i.playerId === p.id && i.status === 'signed');
-        if (!wasRenewed) p.contract = Math.max(1, p.contract - 1);
+        if (!wasRenewed && p.joinedYear!==st.season) p.contract = Math.max(1, p.contract - 1);
         p.age++;
         p.cond = 94;
         // 26세 이상 베테랑 에이징 커브 (메디컬센터 레벨이 높을수록 방어)
@@ -5498,17 +5596,19 @@
       const retiring = new Set(this.renewal.items.filter(i => i.status === 'retiring').map(i => i.playerId));
       const replaceVeteran = p => {
         if (!retiring.has(p.id)) return p;
+        H.retire(st,p,'player');
         st.retiredCount = (st.retiredCount || 0) + 1;
-        return createPlayer(namePool, p.pos, 68, 74, 18, 20, 2, getDefaultPreferRoleForPos(p.pos));
+        if(st.league)return League.youth(p.pos,st.tier); return createPlayer(namePool, p.pos, 68, 74, 18, 20, 2, getDefaultPreferRoleForPos(p.pos));
       };
       st.roster = st.roster.map(replaceVeteran);
       st.academyRoster = st.academyRoster.map(replaceVeteran);
       while (st.roster.length < 5) {
-        st.roster.push(createPlayer(namePool, D.POSITIONS[st.roster.length % 5], 60, 66, 18, 19, 2));
+        st.roster.push(st.league?League.youth(D.POSITIONS[st.roster.length%5],st.tier):createPlayer(namePool, D.POSITIONS[st.roster.length % 5], 60, 66, 18, 19, 2));
       }
 
       // AI 구단 비시즌 성장 · 세대교체 · FA 전력 보강
       const diff = this.getDiffConfig();
+      if(st.league) League.turnover(st); else {
       st.aiTeams.forEach(t => {
         t.wins = 0;
         t.losses = 0;
@@ -5519,13 +5619,13 @@
           Traits.season(p,t.id,st.season);
           p.age++;
           if (p.age <= 23 && p.ovr < p.pot) {
-            const gain = Math.round(rand(...diff.aiSeasonGrow)*Traits.growth(p,t.roster,false));
+            const gain = Math.round(rand(...diff.aiSeasonGrow)*C.growth(t,p,false,false));
             p.mech = Math.min(p.maxMech, p.mech + gain);
             p.macro = Math.min(p.maxMacro, p.macro + gain);
             p.team = Math.min(p.maxTeam, p.team + gain);
             p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
             p.salary = calcMarketSalary(p.ovr, p.pot, p);
-          } else if (p.age <= 26 && p.ovr < p.pot && Math.random() < diff.aiVetGrowChance*Traits.growth(p,t.roster,false)) {
+          } else if (p.age <= 26 && p.ovr < p.pot && Math.random() < diff.aiVetGrowChance*C.growth(t,p,false,false)) {
             const gain = rand(1, 2);
             p.mech = Math.min(p.maxMech, p.mech + gain);
             p.macro = Math.min(p.maxMacro, p.macro + gain);
@@ -5538,7 +5638,8 @@
           }
         });
         t.roster = t.roster.map(p => {
-          if (p.age >= 29) {
+          if (League.decide(p)) {
+            H.retire(st,p,t.id);
             const tier = t.budget >= 16000 ? 'big' : (t.budget >= 11000 ? 'mid' : 'small');
             return createProspectForTeam(namePool, p.pos, tier);
           }
@@ -5564,29 +5665,34 @@
         const reserves = t.roster.filter(p => !ids.has(p.id)).sort((a,b) => b.ovr-a.ovr || b.pot-a.pot);
         t.roster = [...starters, ...reserves.slice(0, 2)];
         for (const p of reserves.slice(2)) {
-          if (st.faPool.length >= 14) break;
+          if(st.faPool.some(x=>x.id===p.id))continue;
           p.scouted = false;
           st.faPool.push(p);
         }
       });
+      }
 
       st.winStreak = 0;
+      C.closeYear(st,diff.level);
+      st.lastDistribution=C.dividend(st.openingCash,st.money,st.league);
+      st.money-=st.lastDistribution; H.seal(st);
       st.season++;
       st.week = 1;
-      st.phase = 'regular';
+      if(!st.league)League.expand(st,1,false);
+      st.phase = 'regular'; C.nextYear(st,diff.level);
       st.playoff = null;
       st.masters = null;
-      st.wins = 0;
+      st.wins = 0; H.market(st);
       st.losses = 0;
       st.seasonPlayerStats = {};
       st.seasonHeroStats = {};
-      st.schedule = this.buildSchedule(st.aiTeams);
+      League.reset(st);
       st.sponsorOffers = this.generateSeasonSponsors();
       st.activeSponsor = { ...st.sponsorOffers[0], season: st.season };
       st.sponsorId = st.activeSponsor.id;
       this.renewal = null;
       st.renewalState = null;
-      this.auction = null;
+      this.auction = null; delete st.pendingAuction;
       let patchNote = null;
       if (st.season >= 3 && st.season % 2 === 1) {
         patchNote = this.runSeasonPatch();
@@ -5594,6 +5700,7 @@
       this.save();
       this.closeModal();
       this.renderAll();
+      if(st.book.farewell.length)return this.farewell();
       if (patchNote) {
         this._pendingSeasonSponsorModal = true;
         this.openPatchNotes(patchNote.season);
@@ -5605,6 +5712,115 @@
     }
   };
 
+  const action=(label,call,disabled=false)=>`<button ${disabled?'disabled':''} class="btn px-3 py-2 rounded-lg font-bold ${disabled?'bg-slate-800 text-slate-500':'bg-sky-700 text-white'}" onclick="App.${call}">${label}</button>`;
+  const pct=n=>+(100*n).toFixed(2)+'%';
+  const card='p-3 bg-slate-900/90 rounded-xl border border-slate-700 space-y-1.5';
+  Object.assign(App,{
+    office(title,html,key){
+      this.openModal(`<div class="p-4 border-b border-slate-700 flex items-center justify-between gap-2">
+        <div><h3 class="text-base text-sky-300 font-extrabold">${title}</h3>
+        <p class="text-xs text-slate-300">시즌 ${this.state.season} · 잔액 ${formatKRW(this.state.money)}</p></div>
+        <button class="btn text-xs bg-slate-800 px-3 py-2 rounded-lg" onclick="App.closeModal()">✕ 닫기</button></div>
+        <div id="office" class="overflow-y-auto p-3 space-y-3 text-xs leading-relaxed text-slate-300">${html}</div>`,key);
+    },
+    effectPanel(p){
+      const s=this.state,j=s.academyRoster.includes(p),id=p.training.heroId||p.most[0];
+      return `<section class="${card} text-xs"><b class="text-emerald-300">시설 · 코치 · 선수 특성 합산</b>
+        <div>성장 ${pct(C.growth(s,p,j))} · ${D.HERO_MAP[id]?.name||'주력'} 훈련 숙련도 ${pct(C.mastery(s,p,id,true))}</div>
+        <div>피로 소모 ${pct(C.loss(s,p,1))} · 주간 추가 회복 +${C.recover(s,j?s.academyRoster:s.roster)} · 재계약 요구 ${pct(Traits.renewal(p)*C.negotiate(s))}</div>
+        <p class="text-slate-400">기본값 100% · 숙련도 구간 배율 적용 전</p></section>`;
+    },
+    openFinance(){
+      const s=this.state,f=s.lastFinance;
+      const table=(v,label)=>`<section class="${card}"><b class="text-amber-300">${label}</b>
+        ${Object.entries({sponsorFixed:'스폰서',league:'리그 지원금',support:'운영·강등 지원',tickets:'관중 입장료',broadcast:'방송 중계권',merch:'굿즈·캠퍼스',winBonus:'승리·계약 보너스',starBonus:'스타',streakBonus:'연승',mvpBonus:'MVP',totalIncome:'수입 합계',totalSalary:'선수 급여',luxuryTax:'사치세',upkeep:'시설 유지비',coachPay:'코치 급여',net:'주간 순수익'}).map(([k,n])=>{
+          const m=(v[k]||0)*(['totalSalary','luxuryTax','upkeep','coachPay'].includes(k)?-1:1);
+          return `<div class="flex justify-between"><span>${n}</span><b class="${m<0?'text-rose-300':'text-emerald-300'}">${formatKRW(m)}</b></div>`;
+        }).join('')}</section>`;
+      this.office('주간 재정',`<div class="grid gap-2 sm:grid-cols-2">${table(this.calcWeeklyIncomeBreakdown(),'정규리그 패배 시 예상')}${f?table(f,'시즌 '+f.season+' · '+f.week+'주 확정'):''}</div>
+        <div class="${card}"><b>시즌 흑자 배분</b><p>주간 초과 자금 운영비는 없습니다. 정산 시 개막 잔액과 15억 원을 모두 넘는 신규 흑자에만 누진 배분율이 적용됩니다. 투자 후 잔액을 기준으로 계산합니다.</p><p>배분율은 1 − (${s.league?"2.6":"8.5"}억 ÷ (${s.league?"2.6":"8.5"}억 + 15억 초과액))²입니다. 현재 배분율 ${pct(1-1/(1+Math.max(0,s.money-150000)/(s.league?26000:85000))**2)}</p>
+        <p>개막 ${formatKRW(s.openingCash)} · 현재 예상 배분 ${formatKRW(C.dividend(s.openingCash,s.money,s.league))} · 직전 배분 ${formatKRW(s.lastDistribution||0)}</p></div>`,'finance');
+    },
+    openStaff(){
+      const s=this.state;
+      const profile=(c,own)=>{
+        const effect=['1군 성장 +','숙련도 +','분석 +','발굴 +','피로 −','2군 성장 +'][c.role];
+        return `<div class="${card}"><div class="flex justify-between gap-2"><b class="text-white">${c.name} · ${c.age}세</b>
+          <b class="text-amber-300">${C.tier(c.ovr)} ${c.ovr} → ${c.pot}</b></div>
+          <p class="text-sky-300">${C.roles[c.role]} · ${effect}${pct(C.roleEffect(c))}${[2,3].includes(c.role)?'p':''}</p>
+          <p>연봉 ${formatKRW(c.annual)} · 주 평균 ${formatKRW(c.annual/(s.league?18:9))}</p>
+          ${c.perks.map(i=>`<div class="${[12,13,14].includes(i)?'text-rose-300':'text-emerald-300'}">${C.traits[i]} · ${C.descriptions[i]}</div>`).join('')}
+          <details><summary class="cursor-pointer py-1">경력 ${c.career}년 · XP ${c.xp}/60 · 능력 상세</summary>${this.coachHistory(c)}
+          ${C.skills.map((n,i)=>n+' '+c.ability[i]).join(' · ')} · 지도 ${c.weeks}주</details>
+          ${own?`<p>시즌 ${c.until} 말까지 ${c.age>=64?'· 시즌 말 은퇴':c.nextAnnual?'· 갱신 완료 '+formatKRW(c.nextAnnual):''}</p>
+          <div class="flex flex-wrap gap-2">${c.until===s.season&&!c.nextAnnual&&c.age<64?action('2년 연장 · 연 '+formatKRW(C.renewPrice(c)),`staffAction('renew','${c.id}')`):''}
+          ${action('해고 '+formatKRW(C.releasePrice(c)),`staffAction('fire','${c.id}')`)}</div>`:
+          action('영입비 '+formatKRW(c.annual/9),`staffAction('hire','${c.id}')`,s.staff.some(x=>x.role===c.role)||s.money<c.annual/9)}
+        </div>`;
+      };
+      this.office('코칭 스태프',`<p>직책당 1명 · 정규 ${s.league?18:9}주 분할 지급 · 현재 주급 ${formatKRW(C.pay(s)/(s.league?2:1))}. 영입비는 계약 단가 1회분이며 이번 시즌과 다음 시즌을 계약합니다. 만료 시즌에 갱신할 수 있습니다. 65세 은퇴.</p>
+        <h4 class="text-emerald-300 font-bold">소속 ${s.staff.length}/6</h4>
+        <div class="grid sm:grid-cols-2 gap-2">${s.staff.map(c=>profile(c,true)).join('')||'고용한 코치가 없습니다.'}</div>
+        <h4 class="text-amber-300 font-bold">영입 시장 · 매 시즌 갱신</h4>
+        <div class="grid sm:grid-cols-2 gap-2">${s.market.map(c=>profile(c,false)).join('')}</div>
+        <details><summary>최근 이력</summary>${s.staffHistory.map(c=>`<p>${c.name} · ${C.roles[c.role]} · ${c.weeks}주 · ${c.reason}</p>`).join('')}</details>`,'staff');
+    },
+    staffAction(kind,id){
+      const s=this.state,c=s.staff.find(x=>x.id===id);
+      if(kind==='fire'&&c&&!confirm(c.name+' 코치를 해고할까요? 위약금 '+formatKRW(C.releasePrice(c))))return;
+      const before=C.negotiate(s);
+      const ok=kind==='hire'?C.hire(s,s.market,id,s.season):kind==='renew'?C.renew(s,c,s.season):kind==='fire'&&C.fire(s,c);
+      if(!ok)return this.toast('계약 조건과 자금을 확인하세요.');
+      if(s.phase==='transfer'&&before!==C.negotiate(s)){
+        const players=[...s.roster,...s.academyRoster];
+        for(const item of this.renewal?.items||[]){
+          const p=players.find(x=>x.id===item.playerId);
+          if(!p||item.status!=='pending')continue;
+          item.baseReq=this.renewalAsk(s,p,this.getDiffConfig());
+        }
+      }
+      this.save();this.renderAll();this.openStaff();
+    },
+    openSearch(){
+      const s=this.state,x=s.scouting,w=C.week(s),q=C.probability(s);
+      this.office('스카우트 보고서',`<section class="${card}"><b class="text-emerald-300">발굴 ${q.find}% · 성공 시 숨은 보석 ${q.gem}%</b>
+        <p>정규 주 1회 · 이번 경기 종료 후 결과 도착 · 잠재력 범위 폭 최대 ${C.error(s)*2}</p>
+        <div class="flex gap-2 flex-wrap">${Object.entries(C.regions).map(([k,[name,fee]])=>action(name+' '+formatKRW(fee),`searchAction('order','${k}')`,s.phase!=='regular'||x.last>=w||s.money<fee)).join('')}</div>
+        <p>${x.pending?C.regions[x.pending.area][0]+' 탐색 중':x.result?'최근 '+C.regions[x.result.area][0]+(x.result.found?' 발굴 성공':' 발굴 실패'):'탐색 지역을 선택하세요.'}</p></section>
+        <h4 class="text-amber-300 font-bold">영입 후보 · 1군 ${s.roster.length}/7 · 2군 ${s.academyRoster.length}/7</h4>
+        ${x.reports.filter(a=>a.until>=w).map(({p,area,until,fee})=>`<div class="${card}">
+        <b class="text-white">${p.name} · ${p.pos} · ${p.age}세 · ${C.regions[area][0]}</b>
+        <p>OVR ${p.ovr} → ${p.scouted?'확정 '+p.pot:'예상 '+C.range(s,p).join('~')} · ${until-w}주 후 만료</p>
+        <div class="flex flex-wrap gap-1">${Traits.badges(p)}</div>
+        <p>영입 ${formatKRW(fee)} · 계약 단가 1군 ${formatKRW(p.salary)} / 2군 ${formatKRW(calcAcademySalary(p))}</p>
+        <div class="flex flex-wrap gap-2">${p.scouted?'':action('추가 조사 '+formatKRW(C.inspectCost(s)),`searchAction('inspect','${p.id}')`)}
+        ${action('1군 영입',`searchAction('first','${p.id}')`,s.roster.length>=7||s.money<fee)}
+        ${action('아카데미 등록',`searchAction('academy','${p.id}')`,s.academyRoster.length>=7||s.money<fee)}</div></div>`).join('')||'등록 가능한 후보가 없습니다.'}
+        <div class="flex flex-wrap gap-2">${['trade','fa','auction'].map((tab,i)=>action(['트레이드','FA','경매'][i],`openTransfer('${tab}')`)).join('')}</div>`,'search');
+    },
+    searchAction(kind,id){
+      const s=this.state;
+      this._searchPrice=s.scouting.reports.find(v=>v.p.id===id)?.fee;
+      const ok=kind==='order'?C.order(s,id):kind==='inspect'?C.investigate(s,id):['first','academy'].includes(kind)&&C.sign(s,id,kind==='academy');
+      if(!ok)return this.toast('정원, 잔액, 탐색 가능 기간을 확인하세요.');
+      if(['first','academy'].includes(kind))H.move(s,[...s.roster,...s.academyRoster].find(p=>p.id===id),this._searchPrice);
+      this.save();this.renderAll();this.openSearch();
+    },
+    advice(dr,used,player){
+      const s=this.state,precision=C.precision(s),r=C.rng(dr.matchKey+'/analysis/'+dr.step);
+      const avail=this.getUnlockedHeroes().filter(h=>!used.has(h.id));
+      const foes=dr.opponent.roster;
+      const rank=(list,score)=>list.map(h=>[h,score(h)+r(0,100-precision)]).sort((a,b)=>b[1]-a[1])[0]?.[0];
+      const threat=rank(avail,h=>Math.max(...foes.map(p=>M.value(p,h.id))));
+      const pick=player&&rank(avail,h=>M.value(player,h.id)+(getPosAllowedRoles(player.pos).includes(h.role)?100:0)
+        +S75.rating(player,h,S75.heroes(dr.bluePicks),S75.heroes(dr.redPicks),2)+dr.redPicks.filter(id=>counterRoles[h.role]?.includes(D.HERO_MAP[id].role)).length*7+(h.bestMap===dr.map.name?5:0));
+      const tactic=rank(Object.values(COACH_TACTICS),t=>(this.evaluateTacticFit(t.key,dr.bluePicks).bonus-1)*1000);
+      const estimate=clamp(dr.opponent.avgOvr+r(-Math.round((100-precision)/5),Math.round((100-precision)/5)),1,99);
+      return `<div class="text-xs text-sky-300">분석 ${precision}% · 상대 예상 OVR ${estimate} ${threat?'· 경계 '+threat.name:''} ${pick?'· 추천 픽 '+pick.name:''} · 추천 전술 ${dr.bluePicks.length?tactic.name:'표준 밸런스'}</div>`;
+    }
+  });
+
   window.App = App;
+  window.LeagueTools={createPlayer,calcTradeValue,calcMarketSalary,calcFaFee,matchMvp,awardAppearance,matchKey,getDefaultPreferRoleForPos,formatKRW,rand};
   document.addEventListener('DOMContentLoaded', () => App.init());
 })();

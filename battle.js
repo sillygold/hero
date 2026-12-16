@@ -174,6 +174,8 @@
     return rev;
   }
 
+  let fxState=0x3757ab3;
+  const presentationRandom=()=>((fxState=(Math.imul(fxState,1664525)+1013904223)>>>0)/4294967296);
   const SFX = {
     ctx: null,
     enabled: true,
@@ -202,7 +204,7 @@
         o.stop(ctx.currentTime + dur);
       } catch (e) {}
     },
-    hit() { if (!this.enabled) return; this.tone(240 + Math.random() * 120, 0.05, 'square', 0.025); },
+    hit() { if (!this.enabled) return; this.tone(240 + presentationRandom() * 120, 0.05, 'square', 0.025); },
     skill() { if (!this.enabled) return; this.tone(520, 0.12, 'triangle', 0.05); },
     ult() { if (!this.enabled) return; this.tone(330, 0.25, 'sawtooth', 0.06); setTimeout(() => this.tone(660, 0.22, 'triangle', 0.05), 80); },
     obj() { if (!this.enabled) return; this.tone(440, 0.18, 'sine', 0.07); setTimeout(() => this.tone(587, 0.22, 'sine', 0.07), 110); },
@@ -307,6 +309,7 @@
     return { name: '자유 조합', desc: '기본 능력치 +1%', hpMult: 1.01, atkMult: 1.01, spdMult: 1.01 };
   }
 
+  const X=window.Powers;
   const BattleEngine = {
     state: null,
     rafId: null,
@@ -359,7 +362,7 @@
           team,
           idx,
           defaultLane,
-          player, mastery, masteryBonus, mod,
+          player, mastery, masteryBonus, mod, fx:X.init(player,hero,mastery),
           hero,
           x: sp.x,
           y: sp.y,
@@ -415,7 +418,7 @@
       }));
 
       this.state = {
-        W, H,
+        W, H,showPowers:!headless&&config.showPowers!==false,
         teamName: config.teamName || 'BLUE STORM',
         map: config.map,
         opponent: config.opponent,
@@ -757,22 +760,25 @@
       u.casting=ult?'r':'q';
       u.casts[u.casting]++;
       const mult=u.team==='blue'&&s.tactic?s.tactic.healMult||1:1;
+      if(!ult){u.qCd=k.cd;u.fx.qUsed=0}
       for(const a of targets){
-        const amt=Math.min(a.maxHp-a.hp,Math.round(a.maxHp*v*mult*u.mod.heal)); a.hp+=amt; u.heal+=amt; u.output[u.casting]+=amt;
-        if(sh) this.giveShield(u,a,sh);
+        const base=Math.round(a.maxHp*v*mult*u.mod.heal);
+        const bonus=X.trigger(s,u,a,ult?'u':'t',base,0,a.maxHp*sh*u.mod.shield);
+        const amt=Math.min(a.maxHp-a.hp,base*(1+bonus.heal/100)); a.hp+=amt; u.heal+=amt; u.output[u.casting]+=amt;
+        if(sh) this.giveShield(u,a,sh*(1+bonus.sh/100));
         if(k.hot&&!ult){a.hotTime=3;a.hotSource=u;}
         s.effects.push({type:'heal',x:a.x,y:a.y,t:.45,maxT:.45});
       }
-      if(ult&&k.cc) enemies.forEach(e=>{e.stun=Math.max(e.stun,k.cc);});
+      if(ult&&k.cc) enemies.forEach(e=>{const gain=X.trigger(s,u,e,'control',0,k.cc);e.stun=Math.max(e.stun,k.cc*(1+(gain.cc||0)/100));});
       if(!ult&&k.drain&&enemies.length) this.dealDamage(u,enemies[0],u.atk,'hero');
       u.casting=null;
-      if(!ult){u.qCd=k.cd;SFX.skill();}
+      if(!ult)SFX.skill();
       return true;
     },
 
     executeUltimate(u) {
       const s = this.state;
-      u.rCd = u.rMaxCd;
+      u.rCd = u.rMaxCd;u.fx.rUsed=0;
       u.revealTimer = Math.max(u.revealTimer, 2.2);
       const role = u.hero.role;
       const isHealRole = (role === 'HEALER' || role === 'SUPPORT');
@@ -790,9 +796,9 @@
         this.supportCast(u, true);
       } else {
         const k=u.hero.combat; u.casting='r'; u.casts.r++;
-        if(k.shield) s.units.filter(a=>a.team===u.team&&!a.dead&&Math.hypot(a.x-u.x,a.y-u.y)<150).forEach(a=>this.giveShield(u,a,k.shield));
+        if(k.shield) s.units.filter(a=>a.team===u.team&&!a.dead&&Math.hypot(a.x-u.x,a.y-u.y)<150).forEach(a=>this.giveShield(u,a,k.shield*(1+X.trigger(s,u,a,'shield',0,0,a.maxHp*k.shield*u.mod.shield).sh/100)));
         const targets=s.units.filter(e=>e.team!==u.team&&!e.dead&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+100).sort((a,b)=>Math.hypot(a.x-u.x,a.y-u.y)-Math.hypot(b.x-u.x,b.y-u.y)).slice(0,k.rn);
-        for(const e of targets){this.dealDamage(u,e,atkPower*k.r,'hero');e.stun=Math.max(e.stun,k.rcc);}
+        for(const e of targets){this.dealDamage(u,e,atkPower*k.r,'hero');}
         u.casting=null;
       }
     },
@@ -1047,6 +1053,7 @@
       const s = this.state;
       if (!s || s.finished) return;
       s.time += dt;
+      for(const a of s.units){if(!a.dead)a.fx.report.alive+=dt;if(a.ward&&s.time>=a.ward.until)X.expire(a)}
 
       if(s.time>=60&&!s.lateTraits){
         s.lateTraits=true;
@@ -1345,6 +1352,12 @@
             } else if (u.hero.role === 'MARKSMAN' || u.hero.role === 'MAGE') {
               score -= (1 - e.hp / e.maxHp) * 45;
             }
+            if(d<=u.range && u.qCd<=0){
+              if(u.hero.role==='MAGE'&&u.hero.combat.qn>1)
+                score-=Math.min(u.hero.combat.qn-1,enemies.filter(a=>a!==e&&X.dist(a,e)<85).length)*18;
+              if(u.hero.role==='ASSASSIN'&&e.range>=95&&e.hp<e.maxHp*.45)score-=18;
+              if(u.hero.role==='TANK'&&s.units.some(a=>!a.dead&&a.team===u.team&&a!==u&&a.hp<a.maxHp*.5&&X.dist(e,a)<90))score-=22;
+            }
             if (score < bestScore) { bestScore = score; chosen = e; }
           }
           if (chosen) {
@@ -1439,9 +1452,9 @@
             }
             u.revealTimer = Math.max(u.revealTimer, 2.0);
             if (!isSupporter && u.qCd <= 0 && (targetType === 'hero' || targetType === 'camp' || targetType === 'boss')) {
-              const k=u.hero.combat; u.qCd=k.cd; u.casting='q'; u.casts.q++;
+              const k=u.hero.combat; u.qCd=k.cd;u.fx.qUsed=0; u.casting='q'; u.casts.q++;
               this.dealDamage(u,target,curAtk*k.q,targetType);
-              if(targetType==='hero') {target.stun=Math.max(target.stun,k.qcc);const extra=s.units.filter(e=>e!==target&&!e.dead&&e.team!==u.team&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-target.x,e.y-target.y)<85&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+85).slice(0,k.qn-1);for(const e of extra){this.dealDamage(u,e,curAtk*k.q,'hero');e.stun=Math.max(e.stun,k.qcc);}}
+              if(targetType==='hero') {const extra=s.units.filter(e=>e!==target&&!e.dead&&e.team!==u.team&&this.canSeeUnit(u.team,e)&&Math.hypot(e.x-target.x,e.y-target.y)<85&&Math.hypot(e.x-u.x,e.y-u.y)<=u.range+85).slice(0,k.qn-1);for(const e of extra){this.dealDamage(u,e,curAtk*k.q,'hero');}}
               u.casting=null;
               s.effects.push({ type: 'slash', x: target.x, y: target.y, color: window.GAME_DATA.ROLES[u.hero.role].color, t: 0.28, maxT: 0.28 });
               SFX.skill();
@@ -1703,6 +1716,7 @@
       const s = this.state;
       let dmg = Math.max(10, Math.round(rawDmg*(attacker?Traits.damage(attacker):1)));
       if(targetType==='hero'){if(target.dead)return;dmg=Math.round(dmg*(1-(target.hero?.damageReduction||0))*(target.mod?.guard||1));}
+      if(attacker&&targetType==="hero")dmg=X.strike(s,attacker,target,dmg);
       if (attacker) {
         attacker.dmg += dmg;
         if (attacker.casting) attacker.output[attacker.casting] += Math.min(dmg,Math.max(0,target.hp)+(target.shield||0));
@@ -1747,6 +1761,7 @@
       }
       if (targetType === 'struct') {
         if (this.isStructureProtected(target)) return;
+        if(attacker)attacker.fx.report[target.id.endsWith('_core')?'core':'tower']+=Math.min(target.hp,dmg);
         const wasAlive = target.hp > 0;
         target.hp = Math.max(0, target.hp - dmg);
         if (wasAlive && target.hp <= 0) {
@@ -1775,13 +1790,15 @@
       target.revealTimer = Math.max(target.revealTimer || 0, 1.5);
       if (target.shield > 0) {
         const abs = Math.min(target.shield, dmg);
+        if(target.ward){target.ward.left-=abs;if(target.ward.left<=0)target.ward=null}
         target.shield -= abs;
         dmg -= abs;
       }
       target.hp -= dmg;
       if (target.hp <= 0 && !target.dead) {
         target.hp = 0;
-        target.dead = true;
+        if(attacker)X.trigger(s,attacker,target,'k');
+        target.dead = true;X.reset(s,target);
         target.deaths++;
         for (const [ally,at] of target.hits) {
           if (attacker && ally!==attacker && ally.team===attacker.team && s.time-at<=8) ally.assists++;
@@ -1806,7 +1823,7 @@
       ctx.save();
       if (s.shakeTimer > 0) {
         const mag = s.shakeTimer * 16;
-        ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+        ctx.translate((presentationRandom() - 0.5) * mag, (presentationRandom() - 0.5) * mag);
       }
 
       // 1. 픽셀 아레나 배경 맵
@@ -2292,7 +2309,7 @@
           team: u.team,
           playerName: u.player.name, playerId:u.player.id, mastery:u.mastery, masteryBonus:u.masteryBonus, combatBonus:u.mod.bonus,
           heroId: u.hero.id,
-          heroName: u.hero.name,
+          heroName: u.hero.name, power:u.fx.report,
           kills: u.kills, assists:u.assists, shield:Math.round(u.granted),
           q:u.casts.q, r:u.casts.r, qValue:Math.round(u.output.q), rValue:Math.round(u.output.r),
           deaths: u.deaths,
@@ -2301,6 +2318,7 @@
           heal: Math.round(u.heal)
         }))
       };
+      for(const u of s.units)X.reset(s,u);
       const cb = this.onFinish;
       this.state = null;
       if (cb) cb(summary);
