@@ -293,7 +293,12 @@ window.Club=(()=>{
   function dividend(open,close,expanded=false){
     const profit=Math.max(0,close-Math.max(150000,open));
     const excess=Math.max(0,close-150000);
-    return Math.floor(profit*(1-1/(1+excess/(expanded?26000:85000))**2));
+    // Integrate the marginal distribution rate. Larger prizes cannot reduce net cash.
+    if(expanded){
+      const prior=Math.max(0,open-150000);
+      return Math.floor(profit*(1-1/((1+prior/26000)*(1+excess/26000))));
+    }
+    return Math.floor(profit*(1-1/(1+excess/85000)**2));
   }
   return {salary,available,names,keys,core,campus,start,prices,skills,roles,traits,descriptions,regions,week,rng,initTeam,init,maintenance,upkeep,cost,upgrade,effect,
     tier,compatible,coach,market,rolePower,roleEffect,pay,renewPrice,releasePrice,hire,renew,fire,staffWeek,age,growth,mastery,loss,recover,

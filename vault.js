@@ -39,10 +39,11 @@ A.init=async function(){
  try{return init.call(this)}finally{delete this.import76}
 };
 A.save=function(){
- if(this.saveLocked)return false;
+ this.failed76=false;
+ if(this.saveLocked){this.failed76=true;return false}
  if(slot===null&&!writing&&save.call(this))return true;
  const raw=JSON.stringify(this.state);
- if(slot===null&&!writing&&raw.length<1800000)return false;
+ if(slot===null&&!writing&&raw.length<1800000){this.failed76=true;return false}
  commit(raw);return true
 };
 A.backup76=function(){

@@ -34,10 +34,11 @@ window.League=(()=>{
     const n=clamp(center+(tier===3?2:0),[0,76,64,54][tier],[0,86,74,65][tier]);
     const create=()=>T.createPlayer([],pos,n,n,18,25,2,T.getDefaultPreferRoleForPos(pos));
     let p=create();
-    if(fresh&&tier===3&&s.difficulty==='legend'){
+    const candidates=tier===3&&s.difficulty==='legend'?8:tier>=2&&s.difficulty==='hard'?3:1;
+    if(fresh&&candidates>1){
      // Evaluate a larger pool only at founding. No change to registered players.
-     const score=u=>Math.min(65,u.ovr)*2+u.cond*.6+Math.max(...u.most.map(k=>u.mastery[k]))*.75+u.pot*.1;
-     const group=seeded(t.id+'/'+p.id,()=>Array.from({length:7},create));
+     const score=u=>Math.min(tier===3?65:100,u.ovr)*2+u.cond*.6+Math.max(...u.most.map(k=>u.mastery[k]))*.75+u.pot*.1;
+     const group=seeded(t.id+'/'+p.id,()=>Array.from({length:candidates-1},create));
      p=[p,...group].sort((a,b)=>score(b)-score(a))[0]
     }
     // Limit only the rookie generator's high tail. Never clamp an existing player.
@@ -127,10 +128,43 @@ window.League=(()=>{
   return {dr,cfg:{map,matchKey:key,teamName:a.name,opponent:b,showPowers:false,tactic:{key:'balanced'},
    bluePicks:side(a,dr.bluePicks,dr.redPicks),redPicks:side(b,dr.redPicks,dr.bluePicks)}}
  }
- function* fixture(m,mode='regular',game=1){
+ // At most two independent fixtures run concurrently. Commit in schedule order.
+ const pool=[],backlog=[];
+ let failed=false,busy=false;
+ const canWork=()=>!failed&&typeof Worker==='function'&&location.protocol!=='file:';
+ function dispatch(payload){
+  return new Promise(resolve=>{
+   backlog.push({payload,resolve});pump()
+  })
+ }
+ function pump(){
+  while(backlog.length){
+   if(failed){backlog.shift().resolve(null);continue}
+   let lane=pool.find(x=>!x.task);
+   if(!lane){
+    if(pool.length>=Math.min(2,Math.max(1,(navigator.hardwareConcurrency||3)-1)))return;
+    try{lane={worker:new Worker('./match-worker.js?v=761')};pool.push(lane)}
+    catch{failed=true;continue}
+   }
+   const task=lane.task=backlog.shift(),w=lane.worker;
+   const finish=value=>{
+    if(lane.task!==task)return;
+    clearTimeout(lane.timer);lane.task=null;
+    if(!value){failed=true;w.terminate()}
+    task.resolve(value);pump()
+   };
+   lane.timer=setTimeout(()=>finish(null),45000);
+   w.onerror=e=>{e.preventDefault();finish(null)};
+   w.onmessageerror=()=>finish(null);
+   w.onmessage=e=>finish(e.data);
+   try{w.postMessage(task.payload)}catch{finish(null)}
+  }
+ }
+ function* fixture(m,mode='regular',game=1,worker=false){
   const s=S(),l=s.league,a=team(m.a),b=team(m.b),key=[s.season,s.week,mode,m.a,m.b,game,m.tie||0].join('/');
   const real=m.tie||has(m)||l.mode==='precise'||(l.mode==='balanced'&&(m.d===s.tier||(!m.d&&s.tier===1)));
-  const rng=C.rng(s.clubSeed+key),previous=Math.random,next=()=>rng(0,4294967295)/4294967296;
+  let draws=0;
+  const rng=C.rng(s.clubSeed+key),previous=Math.random,next=()=>{draws++;return rng(0,4294967295)/4294967296};
   Math.random=next;
   try{
    if(!real)return A.simulateLeagueFixture(a,b,mode);
@@ -138,18 +172,23 @@ window.League=(()=>{
    cfg.mode=mode;
    let res;
    if(!browser())res=BattleEngine.simulateInstantMatch(cfg);
-   else{
+   else if(worker){
+    Math.random=previous;
+    res=yield dispatch({cfg,key:s.clubSeed+key,draws,stats:D.HEROES.map(h=>[h.id,h.hp,h.atk,h.aspd])});
+    Math.random=next
+   }
+   if(!res){
     const engine=BattleEngine,sound=BattleSFX.enabled;
     try{
      BattleSFX.enabled=false;
      engine.start(cfg,r=>res=r,true);
-     let until=performance.now()+24;
+     let until=performance.now()+12;
      for(let tick=1;!res&&tick<=18002;tick++){
       engine.update(1/60);
       if(!res&&tick%24===0&&performance.now()>=until){
        Math.random=previous;
        yield null;
-       Math.random=next;until=performance.now()+24
+       Math.random=next;until=performance.now()+12
       }
      }
      if(!res)throw Error('경기 종료 시간 초과')
@@ -166,23 +205,36 @@ window.League=(()=>{
    return res.win?a.id:b.id
   }finally{Math.random=previous}
  }
+ const salt=(d,i)=>S().clubSeed+'/tie/'+S().season+'/'+d+'/'+i;
+ function draw(group,key){
+  function shuffle(label){
+   const r=C.rng(key+label),arr=group.slice().sort();
+   for(let i=arr.length-1;i>0;i--){
+    const j=r(0,i);[arr[i],arr[j]]=[arr[j],arr[i]]
+   }
+   return arr
+  }
+  const a=shuffle('/sides'),games=[];
+  for(let i=0;i<a.length;i++)for(let j=i+1;j<a.length;j++)
+   games.push(j-i<=a.length/2?[a[i],a[j]]:[a[j],a[i]]);
+  return {games,lot:shuffle('/lot')}
+ }
  function* resolve(d){
   const rows=ranking(d),order=rows.map(r=>r.k),cuts=d===1?[4,8]:d===2?[1,5,8]:[1,5];
   for(let i=0,j;i<10;i=j){
    j=i+1;while(j<10&&rows[i].w===rows[j].w&&rows[i].h===rows[j].h)j++;
    if(!cuts.some(k=>i<k&&j>k))continue;
-   // Insertion ladder, best remaining club comes first. Every contest uses the engine.
-   const group=order.slice(i,j),placed=[group.shift()];
-   for(const a of group){
-    let at=0;
-    for(const b of placed){
-     const m={a,b,d,tie:S().league.ties.length+1};
-     m.winner=yield*fixture(m);S().league.ties.push(m);yield m;
-     if(m.winner===a)break;at++
-    }
-    placed.splice(at,0,a)
+   const group=order.slice(i,j);
+   const rounds=draw(group,salt(d,i));
+   const score=new Map(group.map(k=>[k,0]));
+   for(const [a,b] of rounds.games){
+    const m={a,b,d,tie:S().league.ties.length+1};
+    m.winner=yield*fixture(m);
+    score.set(m.winner,score.get(m.winner)+1);
+    S().league.ties.push(m);yield m
    }
-   order.splice(i,j-i,...placed)
+   // Stable sort retains the independent lot only if the mini-league also ties.
+   order.splice(i,j-i,...rounds.lot.sort((a,b)=>score.get(b)-score.get(a)))
   }
   S().league.order[d]=order
  }
@@ -237,7 +289,23 @@ window.League=(()=>{
    const cur=A.getCurrentWeekMatch(),m=cur.myMatch;
    const star=log(m,res,dr,me);
    if(cur.mode==='regular'){
-    for(const x of cur.weekMatches)if(x!==m&&!x.winner){x.winner=yield*fixture(x);yield x}
+    const todo=cur.weekMatches.filter(x=>x!==m&&!x.winner),prepared=new Map();
+    if(browser()&&canWork()){
+     for(const x of todo){
+      if(l.mode!=='precise'&&!(l.mode==='balanced'&&x.d===s.tier))continue;
+      const gen=fixture(x,'regular',1,true);
+      prepared.set(x,{gen,wait:gen.next().value})
+     }
+    }
+    for(const x of todo){
+     if(prepared.has(x)){
+      const {gen,wait}=prepared.get(x);
+      let step=gen.next(yield wait);
+      while(!step.done)step=gen.next(yield step.value);
+      x.winner=step.value
+     }else x.winner=yield*fixture(x);
+     yield x
+    }
     delete l.pending;
     seeded('regular/'+res.matchKey,()=>old.handleMatchComplete.call(A,res,silent));
     if(s.week<=18||!silent)return;
@@ -267,32 +335,61 @@ window.League=(()=>{
  const browser=()=>!!document.body;
  function run(job){
   const s=S(),l=s.league;
+  if(!job)return;
   if(!browser()){for(const m of process(job)){}return}
-  job.worldKey??="world/"+s.season;l.pending=job;A.save();
+  if(busy)return;
+  busy=true;
+  job.worldKey??="world/"+s.season;l.pending=job;
+  const saved=A.save(),write=A.saved76;
   const box=document.createElement('div');
-  box.className='fixed inset-0 bg-slate-950/95 flex justify-center items-center text-sky-200 text-sm';box.style.zIndex='200';
+  box.id='league-busy';box.className='fixed inset-0 bg-slate-950/95 flex justify-center items-center text-sky-200 text-sm';box.style.zIndex='200';
+  box.innerHTML='<div style="width:min(82vw,330px)"><b role="status" aria-live="polite">경기 결과 저장 중</b><progress max="14" value="0" style="display:block;width:100%;margin:12px 0;accent-color:#38bdf8"></progress><span style="color:#94a3b8">정산 중에는 다른 조작이 잠깁니다.</span></div>';
+  const title=box.querySelector('b'),bar=box.querySelector('progress');
   document.body.append(box);
+  const lock=e=>{if(!box.contains(e.target)&&!e.ctrlKey&&!e.metaKey&&e.key!=='F5'){e.preventDefault();e.stopImmediatePropagation()}};
+  const events=['click','keydown','submit'];
+  events.forEach(k=>document.addEventListener(k,lock,true));
   const it=process(job);let n=0;
-  function next(){
+  function close(){
+   events.forEach(k=>document.removeEventListener(k,lock,true));
+   box.remove();busy=false
+  }
+  function paint(){
+   const regular=s.week<=18&&s.phase==='regular';
+   title.textContent='S'+s.season+' · '+(regular?'W'+s.week+' · AI 경기 '+n+' / 14':'순위 결정 · 국내 / 국제 대회 '+n)+' 정산 중';
+   if(regular)bar.value=n;else bar.removeAttribute('value')
+  }
+  async function next(result){
    try{
-    const {done,value}=it.next();
+    const {done,value}=it.next(result);
     if(value===null){setTimeout(next,0);return}
+    if(value?.then){next(await value);return}
     if(done){
-     box.remove();
-     if(job.batch&&s.phase==='regular')setTimeout(()=>A.fastForwardRegular(),25);
+     if(A.failed76||A.saved76&&!await A.saved76)throw Error('저장 실패');
+     close();
+     if(job.batch&&s.phase==='regular')A.fastForwardRegular();
      return
     }
-    box.textContent='S'+s.season+' · '+(s.week<=18?'W'+s.week+' · AI 경기 '+(++n)+' / 14':'순위 결정 · 국내 / 국제 대회 '+(++n))+' 정산 중';
-    setTimeout(next,5)
-   }catch(e){box.textContent='정산 중 오류 · 새로고침으로 저장된 지점에서 재개하세요.';throw e}
+    n++;paint();setTimeout(next,0)
+   }catch(e){stop(e)}
   }
-  box.textContent='경기 결과 저장 · 대진 정산 중';setTimeout(next,25)
+  function stop(e){
+   console.error(e);bar.hidden=true;
+   title.textContent='정산 중단 · 기존 저장은 유지됩니다.';
+   box.querySelector('span').textContent='저장 공간과 권한을 확인하고 다시 불러오세요.';
+   const button=document.createElement('button');
+   button.textContent='마지막 저장 불러오기';button.onclick=()=>location.reload();box.firstChild.append(button)
+  }
+  Promise.resolve(saved&&(write||true)).then(ok=>{
+   if(!ok)return stop(Error('정산 전 저장 실패'));
+   paint();setTimeout(next,15)
+  })
  }
  Object.assign(A,{
   handleMatchComplete(res,silent=false,batch=false){
    const s=S(),cur=this.getCurrentWeekMatch();
    if(!s.league)return old.handleMatchComplete.call(this,res,silent);
-   if(!cur||s.league.pending||res.matchKey!==T.matchKey(s,cur)||s.lastMasteryMatch===res.matchKey)return;
+   if(busy||!cur||s.league.pending||res.matchKey!==T.matchKey(s,cur)||s.lastMasteryMatch===res.matchKey)return;
    const {blueBans,redBans}=this.draft||{};
    run({res:{...res,opponent:undefined},dr:{blueBans,redBans},silent,batch})
   },
@@ -302,10 +399,38 @@ window.League=(()=>{
   },
   fastForwardRegular(){
    const s=S();if(!s.league||!browser())return old.fastForwardRegular.call(this);
-   if(s.phase!=='regular'||s.league.pending)return;
+   if(busy||s.phase!=='regular'||s.league.pending)return;
    if(s.week>18)return this.finishRegularSeason();
    this.startDraft(true);this.autoCompleteDraft(true);
-   this.handleMatchComplete(BattleEngine.simulateInstantMatch(this.buildBattleConfig()),true,true)
+   const engine=BattleEngine,sound=BattleSFX.enabled,box=document.createElement('div');
+   box.id='batch761';box.setAttribute('role','status');
+   box.className='fixed inset-0 bg-slate-950/95 flex items-center justify-center text-sky-200';
+   box.style.zIndex=200;
+   box.textContent='S'+s.season+' · W'+s.week+' / 18 · 내 경기 계산 중';
+   document.body.append(box);
+   const lock=e=>{if(!e.ctrlKey&&!e.metaKey&&e.key!=='F5'){e.preventDefault();e.stopImmediatePropagation()}};
+   const events=['click','keydown','submit'];
+   events.forEach(k=>document.addEventListener(k,lock,true));
+   const end=()=>{
+    events.forEach(k=>document.removeEventListener(k,lock,true));
+    engine.stop();BattleSFX.enabled=sound;box.remove();busy=false
+   };
+   let res,tick=0;
+   busy=true;BattleSFX.enabled=false;
+   const step=()=>{
+    try{
+     if(!tick)engine.start(this.buildBattleConfig(),r=>res=r,true);
+     const until=performance.now()+12;
+     while(!res&&tick<18002){
+      engine.update(1/60);tick++;
+      if(tick%24===0&&performance.now()>=until)break
+     }
+     if(!res&&tick<18002){setTimeout(step,0);return}
+     if(!res)throw Error('정규전 처리 시간 초과')
+    }catch(e){end();A.showSaveWarning('일괄 진행 중단 · 마지막 완료 주차를 확인하세요.');throw e}
+    end();this.handleMatchComplete(res,true,true)
+   };
+   setTimeout(step,10)
   },
   calcWeeklyIncomeBreakdown(...args){
    const f=old.calcWeeklyIncomeBreakdown.apply(this,args),s=S();
@@ -519,5 +644,5 @@ window.League=(()=>{
   for(let i=s.faPool.length;i<8;i++)s.faPool.push(youth(D.POSITIONS[i%5],T.rand(1,3)));
   l.lastFees=l.fees
  }
- return {titles,styles,cash,expand,reset,validate,table,payAI,fixture,post,draft,decide,settle,willing,trade,turnover,release,youth,club,teams,prizes,resume:()=>run(S().league.pending)}
+ return {draw,resolve,titles,styles,cash,expand,reset,validate,table,payAI,fixture,post,draft,decide,settle,willing,trade,turnover,release,youth,club,teams,prizes,resume:()=>run(S().league.pending)}
 })();

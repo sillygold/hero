@@ -43,7 +43,7 @@ function standings(d){
   const mark=down?'▼ 강등':up?'▲ 승격':po?d===1?'PO':'승격 PO':'잔류';
   return `<button style="display:grid;grid-template-columns:18px 1fr 78px 56px" class="items-center w-full py-2 text-left border-b border-slate-800 ${k===me?'bg-sky-950 text-white':''}" onclick="App.club76('${k}')"><b>${i+1}</b><span class="min-w-0 break-words"><span style="color:${t.color||'#38bdf8'}">${v.badge}</span> ${name(k)}<small class="block text-slate-400 tracking-widest">${t.form||'—'}</small></span><span>${t.wins+t.losses} · ${t.wins}-${t.losses}<small class="block text-slate-400">득실 ${t.wins-t.losses}</small></span><b class="${down?'text-rose-300':up?'text-emerald-300':po?'text-amber-300':'text-slate-400'}">${mark}</b></button>`
  });
- return box('<p>순위 · 구단 / 최근 5경기　 경기 · 승-패　구간</p>'+rows.join('')+'<p>단판 승수 → 동률 그룹 상대 승수 → 진출·강등 경계 순위 결정전. 남은 동률은 구단 ID순입니다.</p>')
+ return box('<p>순위 · 구단 / 최근 5경기　 경기 · 승-패　구간</p>'+rows.join('')+'<p>단판 승수 → 동률 그룹 상대 승수 → 진출·강등 경계 순위 결정전. 경계 동률팀 전원이 한 번씩 맞붙고 결정전 승수도 같으면 시즌 고정 추첨으로 정합니다. 경계 밖 동률은 ID순입니다.</p>')
 }
 function list(d,w){
  const s=S(),l=s.league,po=L.post(d),items=w===19?[...l.ties.filter(m=>m.d===d),...(po?.semis||[]),po?.final].filter(Boolean):s.schedule[w-1].filter(m=>m.d===d);

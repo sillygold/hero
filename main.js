@@ -746,6 +746,7 @@
           ...parsed.aiTeams.flatMap(t => t.roster.map(p => p.name))
         ]);
         const namePool = D.PRO_NAMES.filter(n => !usedNames.has(n)).sort(() => Math.random() - 0.5);
+        if(parsed.care)Care.validate(parsed.care);
         if(parsed.league)League.validate(parsed); else {
         let addedTeam = false;
         D.AI_TEAMS.forEach((t, idx) => {
@@ -829,6 +830,14 @@
           if (typeof p.acadGames !== 'number') p.acadGames = 0;
           if (typeof p.acadWins !== 'number') p.acadWins = 0;
         });
+        const pending=parsed.league?.pending;
+        if(pending){
+          const cur=this.getCurrentWeekMatch(),r=pending.res;
+          if(r?(!cur||cur.myMatch.winner||r.matchKey!==matchKey(parsed,cur)||parsed.lastMasteryMatch===r.matchKey||
+            r.units?.length!==10||new Set(r.units.map(x=>x.playerId)).size!==10||!pending.dr||
+            r.units.some(x=>!D.HERO_MAP[x.heroId]||!(x.team==='blue'?parsed.roster.slice(0,5):cur.opponent.roster).some(p=>p.id===x.playerId)))
+            :(parsed.phase!=='regular'||parsed.week!==19))throw Error('정산 시점 불일치')
+        }
         this.applyHeroPatches();
         return true;
       } catch (e) {
@@ -2045,7 +2054,7 @@
           if (p.ovr < p.pot) {
             const avail = statKeys.filter(([k, mk]) => p[k] < p[mk]);
             if (avail.length) {
-              const [k, mk] = avail.sort((a, b) => p[a[0]] - p[b[0]])[0];
+              const [k, mk] = Care.target(p,avail,avail.sort((a, b) => p[a[0]] - p[b[0]])[0]);
               p[k]++;
               p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
               if(!st.league)p.salary = calcMarketSalary(p.ovr, p.pot, p);
@@ -2057,11 +2066,11 @@
         // 2) 아카데미 실전 훈련 추가 성장 판정 (벤치보다 훨씬 높은 성장률)
         const trainChance = Math.min(0.90, 0.48 + 0.05 + (Traits.has(p,'연습벌레') ? 0.12 : 0) + (p.age <= 21 ? 0.12 : 0));
         if (Math.random() < trainChance*C.growth(st,p,true)/(1+Math.max(0,trainLv-2)*.08) && p.ovr < p.pot) {
-          const [k, mk] = pick(statKeys);
+          const [k, mk] = Care.target(p,statKeys,pick(statKeys));
           if (p[k] < p[mk]) {
             p[k]++;
             if (trainLv >= 3 && Math.random() < (trainLv - 2) * 0.08) {
-              const [k2, mk2] = pick(statKeys);
+              const [k2, mk2] = Care.target(p,statKeys,pick(statKeys));
               if (p[k2] < p[mk2]) p[k2]++;
             }
             p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
@@ -2072,7 +2081,7 @@
 
         // 3) 21세 이하 유망주 잠재력 돌파 또는 모스트 영웅 추가 습득
         if (p.age <= 21 && p.pot < 99 && Math.random() < 0.05 + trainLv * 0.015) {
-          const [k, mk] = pick(statKeys);
+          const [k, mk] = Care.target(p,statKeys,pick(statKeys));
           if (p[mk] < 99) {
             p[mk]++;
             p.pot = Math.round((p.maxMech + p.maxMacro + p.maxTeam) / 3);
@@ -2419,9 +2428,9 @@
             </div>
           </div>
           <div class="flex items-center justify-between gap-2 rounded-xl bg-indigo-950/40 p-2 border border-indigo-500/30">
-            <div class="text-[11px] text-slate-300"><b class="text-indigo-200">주간 자동 관리</b>
-              <p>기본기 목표만 주력 집중 훈련 또는 컨디션 89 미만 시 휴식으로 전환합니다. 주간 활동과 자금은 사용하지 않습니다.</p></div>
-            <button type="button" role="switch" id="auto-care" aria-checked="${!!st.autoCare}" onclick="App.toggleCare()" class="btn shrink-0 py-2 px-3 text-xs font-bold rounded-lg ${st.autoCare?'bg-emerald-600 text-white':'bg-slate-800 text-slate-300'}">${st.autoCare?'켜짐':'꺼짐'}</button>
+            <div class="text-[11px] text-slate-300"><b class="text-indigo-200">코칭 스태프 · ${st.care?Care.modes[st.care.mode]:st.autoCare?'기존 자동 관리':'직접 관리'}</b>
+              <p>${st.care?.reports?.length?'최근 W'+(st.care.reports[0].week%100)+' 보고서 · 지출 '+st.care.reports[0].spent+'만 원':'육성 방침 · 개별 지시 · 예산'}</p></div>
+            <button type="button" id="auto-care" onclick="App.carePanel()" class="btn shrink-0 py-2 px-3 text-xs font-bold rounded-lg bg-indigo-600 text-white">업무 위임</button>
           </div>
           <div class="space-y-2">
             ${st.roster.slice(0, 5).map(p => renderPlayerCard(p, true)).join('')}
@@ -2612,7 +2621,8 @@
       const focus=goal==='main'||goal==='newHero';
       if(focus && !heroId) heroId=(goal==='main'?pool[0]:[...pool].reverse().find(h=>getPosAllowedRoles(p.pos).includes(h.role))||pool.at(-1)).id;
       if(focus && !pool.some(h=>h.id===heroId)) return;
-      p.training={goal,heroId:focus?heroId:null};
+      p.training={goal,heroId:focus?heroId:null,manual:true};
+      if(this.state.care)this.state.care.personal[p.id]={type:7,priority:1};
       this.save();
       this.openPlayerDetail(playerId);
     },
@@ -2653,7 +2663,7 @@
           ${focus?`<select aria-label="집중 훈련 영웅" id="training-hero" class="w-full p-2 rounded-lg bg-slate-800 text-white border border-slate-600" onchange="App.setTraining('${p.id}','${goal}',this.value)">
             ${sorted.map(h=>`<option value="${h.id}" ${heroId===h.id?'selected':''}>${h.name} · ${M.info(p.mastery[h.id]).grade} ${p.mastery[h.id]}</option>`).join('')}
           </select>`:''}
-          <p class="text-indigo-200">${goal==='basic'&&this.state.autoCare?'자동 관리 중 · 주력 영웅 집중 또는 컨디션 89 미만 시 휴식':explain[goal]}</p>
+          <p class="text-indigo-200">${Care.active(this.state)?Care.plan(this.state,p).why+' · 직접 지정 시 코치보다 우선':goal==='basic'&&this.state.autoCare&&!p.training.manual?'자동 관리 중 · 주력 영웅 집중 또는 컨디션 89 미만 시 휴식':explain[goal]}</p>
           <p class="text-[11px] text-slate-400">정규 리그 ${this.state.league?"짝수 주":"매주"} 경기 후 자동 진행 · 목표 변경 즉시 적용</p>
           ${last?`<div class="text-emerald-300">최근 훈련 · ${trainingNames[last.goal]} · 시즌 ${Math.floor(last.week/100)} W${last.week%100} · ${D.HERO_MAP[last.heroId]?.name||'컨디션'} +${last.delta}${last.recovery?' · 컨디션 +'+last.recovery:''}</div>`:''}
         </div>`:''}
@@ -4211,6 +4221,8 @@
 
     // ==================== 수동 2밴 5픽 밴픽 ====================
     startDraft(silent = false) {
+      if(this===window.App&&this.state.league?.pending)return;
+      if(this===window.App&&this.getCurrentWeekMatch())Care.lineup(this.state);
       const cur = this.getCurrentWeekMatch();
       if (!cur) return;
       const map = this.getSeriesMap(cur.mode, cur.gameNum || 1);
@@ -4240,7 +4252,10 @@
         redPicks: [],
         selectedHero: null
       };
-      if (!silent) { this.showScreen('draft'); this.renderDraft(); }
+      if (!silent) {
+        if(this===window.App&&Care.permitted(this.state,4))this.autoCompleteDraft(true);
+        this.showScreen('draft');this.renderDraft()
+      }
     },
 
     renderDraft() {
@@ -4604,11 +4619,7 @@
       return teams[winner].id;
     },
 
-    toggleCare(){
-      this.state.autoCare=!this.state.autoCare;
-      this.save();
-      this.renderAll();
-    },
+    toggleCare(){this.carePanel()},
 
     nextCondition(p,starter,win,owner,streak=0){
       if(!starter)return Math.min(100,p.cond+7);
@@ -4622,7 +4633,7 @@
 
     weeklyTraining() {
       const st=this.state,week=this.getWeekKey();
-      if(st.trainingWeek===week || st.phase!=='regular') return;
+      if(st.trainingWeek===week || st.phase!=='regular'||st.league&&st.week%2) return;
       const pool=this.getUnlockedHeroes();
       const diff=this.getDiffConfig();
       const train=(p,ai,mood,owner)=>{
@@ -4630,7 +4641,9 @@
         const inRole=pool.filter(h=>getPosAllowedRoles(p.pos).includes(h.role));
         const ranked=strongest(p,inRole.length?inRole:pool);
         let {goal,heroId}=p.training;
-        if(ai || (st.autoCare && goal==='basic')){
+        const plan=ai?null:Care.current.get(p);
+        if(plan){goal=plan.goal;heroId=plan.heroId}
+        else if(ai || (!st.care && st.autoCare && goal==='basic'&&!p.training.manual)){
           const aim=ranked.find(h=>p.mastery[h.id]>=75&&p.mastery[h.id]<90)||ranked.find(h=>p.mastery[h.id]<100);
           const focus=ai?TraitsRandom(p.id,week)<diff.focus:true;
           goal=p.cond<(ai?86:89)?'rest':aim&&focus?'main':'basic';
@@ -4644,15 +4657,16 @@
           return;
         }
         const focus=goal==='main'||goal==='newHero';
-        const target=focus ? pool.find(h=>h.id===heroId)
+        const target=plan?.heroId?pool.find(h=>h.id===plan.heroId):focus ? pool.find(h=>h.id===heroId)
           : goal==='position' ? ranked.at(-1) : ranked[(st.week-1)%Math.min(3,ranked.length)];
         if (!target) return;
         const delta=M.improve(p,target.id,(focus?3:1)*C.mastery(owner,p,target.id,true));
         Traits.train(p);
         // A lighter schedule after consecutive basic weeks. Directed training
         // (including AI management) has a full workload. No activity is spent.
-        const light=!ai && (st.autoCare && p.training.goal==='basic' || goal==='basic') && st.roster.includes(p)
-          && p.lastTraining?.week===week-(st.league?2:1) && (st.autoCare||p.lastTraining.goal==='basic')
+        const managed=plan?plan.role>=0:st.autoCare&&p.training.goal==='basic'&&!p.training.manual;
+        const light=!ai && (managed || goal==='basic') && st.roster.includes(p)
+          && p.lastTraining?.week===week-(st.league?2:1) && (managed||p.lastTraining.goal==='basic')
           && st.activityDoneWeek!==week;
         const recovery=light?Math.min(2,Math.max(0,96-p.cond)):0;
         p.cond+=recovery;
@@ -4735,6 +4749,7 @@
 
 
       const streakFatigue = (st.winStreak || 0) >= diff.winStreakPenaltyStart ? -3 : 0;
+      const finishCare=Care.prepare(st);
       const growthLogs = [];
       st.roster.forEach((p, idx) => {
         const isStarter = idx < 5;
@@ -4744,11 +4759,11 @@
         if (p.ovr >= diff.highOvrThreshold) chance *= 0.45;
         if (Math.random() < chance && p.ovr < p.pot) {
           const statKeys = [['mech', 'maxMech'], ['macro', 'maxMacro'], ['team', 'maxTeam']];
-          const [k, mk] = pick(statKeys);
+          const [k, mk] = Care.target(p,statKeys,pick(statKeys));
           if (p[k] < p[mk]) {
             p[k]++;
             if (trainLv >= 4 && p.ovr < diff.highOvrThreshold && Math.random() < (trainLv - 3) * 0.04) {
-              const [k2, mk2] = pick(statKeys);
+              const [k2, mk2] = Care.target(p,statKeys,pick(statKeys));
               if (p[k2] < p[mk2]) p[k2]++;
             }
             p.ovr = Math.round((p.mech + p.macro + p.team) / 3);
@@ -4775,7 +4790,7 @@
         const name=D.PRO_NAMES[r(0,D.PRO_NAMES.length-1)]+'·'+C.week(st);
         return preparePlayer({id,name,age,pos,ovr,pot,most,mech:ovr,macro:ovr,team:ovr,maxMech:pot,maxMacro:pot,maxTeam:pot,
           cond:90,contract:2,scouted:false,acadExp:0,acadGames:0,acadWins:0},new Set(st.unlockedHeroes),true);
-      }); H.weekly(st);
+      }); finishCare?.();H.weekly(st);
       if(st.league) League.payAI(st); else C.weekly(st);
 
       st.week++;
@@ -5733,12 +5748,12 @@
     openFinance(){
       const s=this.state,f=s.lastFinance;
       const table=(v,label)=>`<section class="${card}"><b class="text-amber-300">${label}</b>
-        ${Object.entries({sponsorFixed:'스폰서',league:'리그 지원금',support:'운영·강등 지원',tickets:'관중 입장료',broadcast:'방송 중계권',merch:'굿즈·캠퍼스',winBonus:'승리·계약 보너스',starBonus:'스타',streakBonus:'연승',mvpBonus:'MVP',totalIncome:'수입 합계',totalSalary:'선수 급여',luxuryTax:'사치세',upkeep:'시설 유지비',coachPay:'코치 급여',net:'주간 순수익'}).map(([k,n])=>{
-          const m=(v[k]||0)*(['totalSalary','luxuryTax','upkeep','coachPay'].includes(k)?-1:1);
+        ${Object.entries({auto:'위임 지출',sponsorFixed:'스폰서',league:'리그 지원금',support:'운영·강등 지원',tickets:'관중 입장료',broadcast:'방송 중계권',merch:'굿즈·캠퍼스',winBonus:'승리·계약 보너스',starBonus:'스타',streakBonus:'연승',mvpBonus:'MVP',totalIncome:'수입 합계',totalSalary:'선수 급여',luxuryTax:'사치세',upkeep:'시설 유지비',coachPay:'코치 급여',net:'주간 순수익'}).map(([k,n])=>{
+          const m=(v[k]||0)*(['auto','totalSalary','luxuryTax','upkeep','coachPay'].includes(k)?-1:1);
           return `<div class="flex justify-between"><span>${n}</span><b class="${m<0?'text-rose-300':'text-emerald-300'}">${formatKRW(m)}</b></div>`;
         }).join('')}</section>`;
       this.office('주간 재정',`<div class="grid gap-2 sm:grid-cols-2">${table(this.calcWeeklyIncomeBreakdown(),'정규리그 패배 시 예상')}${f?table(f,'시즌 '+f.season+' · '+f.week+'주 확정'):''}</div>
-        <div class="${card}"><b>시즌 흑자 배분</b><p>주간 초과 자금 운영비는 없습니다. 정산 시 개막 잔액과 15억 원을 모두 넘는 신규 흑자에만 누진 배분율이 적용됩니다. 투자 후 잔액을 기준으로 계산합니다.</p><p>배분율은 1 − (${s.league?"2.6":"8.5"}억 ÷ (${s.league?"2.6":"8.5"}억 + 15억 초과액))²입니다. 현재 배분율 ${pct(1-1/(1+Math.max(0,s.money-150000)/(s.league?26000:85000))**2)}</p>
+        <div class="${card}"><b>시즌 흑자 배분</b><p>주간 초과 자금 운영비는 없습니다. 정산 시 개막 잔액과 15억 원을 모두 넘는 신규 흑자에만 누진 배분율이 적용됩니다. 투자 후 잔액을 기준으로 계산합니다.</p><p>${s.league?'15억 초과 구간은 흑자가 늘어나는 만큼 단계별로 계산합니다. 예상 배분 후 잔액 '+formatKRW(s.money-C.dividend(s.openingCash,s.money,true))+' · 적용률 '+pct(C.dividend(s.openingCash,s.money,true)/Math.max(1,s.money-Math.max(150000,s.openingCash))):'기존 9주제 배분율 '+pct(1-1/(1+Math.max(0,s.money-150000)/85000)**2)}</p>
         <p>개막 ${formatKRW(s.openingCash)} · 현재 예상 배분 ${formatKRW(C.dividend(s.openingCash,s.money,s.league))} · 직전 배분 ${formatKRW(s.lastDistribution||0)}</p></div>`,'finance');
     },
     openStaff(){
@@ -5821,6 +5836,6 @@
   });
 
   window.App = App;
-  window.LeagueTools={createPlayer,calcTradeValue,calcMarketSalary,calcFaFee,matchMvp,awardAppearance,matchKey,getDefaultPreferRoleForPos,formatKRW,rand};
+  window.LeagueTools={getPosAllowedRoles,createPlayer,calcTradeValue,calcMarketSalary,calcFaFee,matchMvp,awardAppearance,matchKey,getDefaultPreferRoleForPos,formatKRW,rand};
   document.addEventListener('DOMContentLoaded', () => App.init());
 })();
