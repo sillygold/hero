@@ -38,10 +38,21 @@ function leagueOptions(){
  btn('파일 백업','backup76()')+'<label class="block">백업 복원<input type="file" accept=".json" class="block max-w-full" onchange="App.restore76(this.files[0])"></label>'),'leagueOptions')
 }
 function standings(d){
+ const tied=(k,t)=>{
+ const ids=L.table(d).filter(v=>L.club(v.id).wins===t.wins).map(v=>v.id);if(ids.length<2)return '';
+ const h=S().schedule.flat().filter(m=>m.winner&&[m.a,m.b].includes(k)&&ids.includes(m.a)&&ids.includes(m.b));
+ const po=S().league.ties.filter(m=>m.d===d&&[m.a,m.b].includes(k)&&m.winner);
+ const result=a=>a.filter(m=>m.winner===k).length+'승 '+a.filter(m=>m.winner!==k).length+'패';
+ const wins=(a,id)=>a.filter(m=>m.winner===id).length;
+ const equal=ids.filter(i=>i!==k&&wins(S().schedule.flat().filter(m=>ids.includes(m.a)&&ids.includes(m.b)),i)===wins(h,k));
+ const lot=po.length&&equal.some(i=>wins(S().league.ties.filter(m=>m.d===d),i)===wins(po,k));
+ const reason=po.length?'결정전 '+result(po)+(lot?' · 고정 추첨':''):!equal.length?'상대 승수':!S().league.order[d]?'잠정 ID순':'경계 밖 ID순';
+ return '<small class="block text-sky-300">동률 상대 '+result(h)+' · '+reason+'</small>'
+ };
  const rows=L.table(d).map((v,i)=>{
   const k=v.id,t=L.club(k),up=d>1&&!i,down=d<3&&i>=8,po=!up&&i<(d===1?4:5);
   const mark=down?'▼ 강등':up?'▲ 승격':po?d===1?'PO':'승격 PO':'잔류';
-  return `<button style="display:grid;grid-template-columns:18px 1fr 78px 56px" class="items-center w-full py-2 text-left border-b border-slate-800 ${k===me?'bg-sky-950 text-white':''}" onclick="App.club76('${k}')"><b>${i+1}</b><span class="min-w-0 break-words"><span style="color:${t.color||'#38bdf8'}">${v.badge}</span> ${name(k)}<small class="block text-slate-400 tracking-widest">${t.form||'—'}</small></span><span>${t.wins+t.losses} · ${t.wins}-${t.losses}<small class="block text-slate-400">득실 ${t.wins-t.losses}</small></span><b class="${down?'text-rose-300':up?'text-emerald-300':po?'text-amber-300':'text-slate-400'}">${mark}</b></button>`
+  return `<button style="display:grid;grid-template-columns:18px 1fr 78px 56px" class="items-center w-full py-2 text-left border-b border-slate-800 ${k===me?'bg-sky-950 text-white':''}" onclick="App.club76('${k}')"><b>${i+1}</b><span class="min-w-0 break-words"><span style="color:${t.color||'#38bdf8'}">${v.badge}</span> ${name(k)}${tied(k,t)}<small class="block text-slate-400 tracking-widest">${t.form||'—'}</small></span><span>${t.wins+t.losses} · ${t.wins}-${t.losses}<small class="block text-slate-400">득실 ${t.wins-t.losses}</small></span><b class="${down?'text-rose-300':up?'text-emerald-300':po?'text-amber-300':'text-slate-400'}">${mark}</b></button>`
  });
  return box('<p>순위 · 구단 / 최근 5경기　 경기 · 승-패　구간</p>'+rows.join('')+'<p>단판 승수 → 동률 그룹 상대 승수 → 진출·강등 경계 순위 결정전. 경계 동률팀 전원이 한 번씩 맞붙고 결정전 승수도 같으면 시즌 고정 추첨으로 정합니다. 경계 밖 동률은 ID순입니다.</p>')
 }
@@ -79,8 +90,8 @@ function club76(k){
  const t=L.club(k),s=S();
  const history=s.league.archives.slice(-8).map(x=>H.unpack(x)[0]).map(y=>{const d=y.div.find(d=>d.order.includes(k));return 'S'+y.y+' '+d.rep[d.order.indexOf(k)]});
  A.office(name(k),btn('순위표','leagueHub('+t.tier+')')+
- box('<b>'+L.titles[t.tier]+' · 명성 '+t.rep+' · '+(L.styles[t.policy]||'직접 운영')+'</b><p>창단 S'+t.founded+' · 최초 '+t.origin+'부 · 최고 '+t.best+'부 · 최고 '+(t.place||'—')+'위</p><p>1·2·3부 활동 '+t.seasons.join(' / ')+'시즌 · 승격 '+t.up+' · 강등 '+t.down+'</p><p>우승 국제 / 1·2·3부 '+t.titles.join(' / ')+'</p><p>최근 '+(t.form||'—')+' · 명성 추이 '+history.join(' → ')+'</p>')+
- box(t.roster.map(p=>'<p>'+p.pos+' '+link(p.id)+' · '+p.age+'세 · OVR '+p.ovr+'</p>').join(''))+
+ box('<b>'+L.titles[t.tier]+' · 명성 '+t.rep+' · '+(L.styles[t.policy]||'직접 운영')+'</b><p>창단 S'+t.founded+' · 최초 '+t.origin+'부 · 최고 '+t.best+'부 · 현재 '+(L.table(t.tier).findIndex(v=>v.id===k)+1)+'위 · 역대 최고 '+(t.place||'—')+'위</p><p>1·2·3부 활동 '+t.seasons.join(' / ')+'시즌 · 승격 '+t.up+' · 강등 '+t.down+'</p><p>우승 국제 / 1·2·3부 '+t.titles.join(' / ')+'</p><p>최근 '+(t.form||'—')+' · 명성 추이 '+history.join(' → ')+'</p>')+
+ box(t.roster.map(p=>'<p>'+p.pos+' '+link(p.id)+' · '+p.age+'세 · OVR '+p.ovr+(t===s?'':Recruit.controls(p.id))+'</p>').join(''))+
  box(t.staff.map(c=>C.roles[c.role]+' '+esc(c.name)+' '+c.ovr).join('<br>')+'<p>'+C.keys.map(key=>C.names[key]+' '+t.facilities[key]).join(' · ')+'</p>')+btn('역대 선수 · 코치','past76(\''+k+'\')'),'club76')
 }
 function market76(d=0,pos=0,sort=0,page=0){
@@ -89,10 +100,10 @@ function market76(d=0,pos=0,sort=0,page=0){
  const nav=j=>'market76('+[d,pos,sort,j].join(',')+')';
  A.office('국내 이적 시장',row([select(['전체 리그','1부','2부','3부'],d,0),select(['포지션',...D.POSITIONS],pos,1),select(['OVR순','나이순'],sort,2)])+
  '<p>이적 기간에 동일 포지션 대체 선수가 있는 구단에서 영입할 수 있습니다. 기존 교환·FA·경매는 이적 센터에서 진행합니다.</p>'+
- row([btn('이적 센터','openTransfer()'),page?btn('이전',nav(page-1)):'',candidates.length>(page+1)*10?btn('다음',nav(page+1)):''])+
+ '<div class="actions762"><button onclick="Recruit.market()">복수 조건 검색</button><button onclick="Recruit.market(true)">관심 목록</button></div>'+row([btn('이적 센터','openTransfer()'),page?btn('이전',nav(page-1)):'',candidates.length>(page+1)*10?btn('다음',nav(page+1)):''])+
  candidates.slice(page*10,page*10+10).map(({t,p})=>{
   const premium=L.willing(p,t,s)?0:.5,ok=L.willing(p,t,s,premium),sale=t.roster.filter(q=>q.pos===p.pos).length>1;
-  return box(link(p.id)+' '+p.pos+' · '+p.age+'세 · '+p.ovr+' → '+p.pot+
+  return box(link(p.id)+' '+p.pos+' · '+p.age+'세 · '+p.ovr+' → '+(p.scouted?p.pot:C.range(s,p).join('~'))+Recruit.card(p)+
    '<p>'+t.tier+'부 '+name(t.id)+' · 명성 '+t.rep+'</p><p>이적료 '+money(T.calcTradeValue(p))+' · 연봉 '+money(9*Math.round(T.calcMarketSalary(p.ovr,p.pot,p)*(1+premium)))+'</p>'+
    (!ok?'이적 거절':!sale?'구단 핵심 · 교환 협상':(premium?'연봉 50% 우대 필요':'영입 의향 있음')+(s.phase==='transfer'?btn('영입',"buy76('"+t.id+"','"+p.id+"')"):'')))
  }).join(''),'market76')

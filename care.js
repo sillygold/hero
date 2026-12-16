@@ -49,11 +49,12 @@ window.Care=(()=>{
    if(style!==2&&(combat>=70||!combat)&&v>=90&&pool.some(k=>rank(k)>=75&&rank(k)<90))value-=30;
    if(combat>=90)value+=S.rating(p,h,[],ctx.threats,3);
    if(combat>=96&&v<75&&v>=72)value+=10;
-   return value
+   return value+Dev762.fit(s,p,h)
   };
-  const target=(o.type===4&&ctx.heroes.find(h=>h.id===o.hero&&rank(h)<100))||pool.sort((a,b)=>scoreHero(b)-scoreHero(a))[0];
+  function weekStudy(){return (s.week%4===0||s.week%6===0)&&style!==4&&p.most.some(id=>M.value(p,id)>=(style===2?100:85))}
+  const target=(o.type===4&&ctx.heroes.find(h=>h.id===o.hero&&rank(h)<100))||(weekStudy()&&Dev762.study(s,p,pool))||pool.sort((a,b)=>scoreHero(b)-scoreHero(a))[0];
   const week=Math.floor(s.week/(s.league?2:1)),need=young&&p.ovr<p.pot;
-  const basic=stat&&(!hero||!target||style===1&&p.ovr<p.pot||style===3&&need&&week%3!==0||style===0&&head>=70&&need&&week%3===1&&pri<3&&!perk(s,2));
+  const basic=stat&&(!hero||!target||style===1&&p.ovr<p.pot||style===3&&need&&(week%4!==0||!starter)||style===0&&p.ovr<p.pot&&(week+(head>=70&&need&&!starter?1:0))%2===1&&o.type!==4);
   if(!target&&hero&&ctx.heroes.every(h=>rank(h)===100))return {...z,goal:'rest',role:4,why:'해금 영웅 숙련 완료'};
   if(basic||!target){
    const aim=target||ctx.heroes.find(h=>rank(h)<100);

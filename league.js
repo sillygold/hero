@@ -143,7 +143,7 @@ window.League=(()=>{
    let lane=pool.find(x=>!x.task);
    if(!lane){
     if(pool.length>=Math.min(2,Math.max(1,(navigator.hardwareConcurrency||3)-1)))return;
-    try{lane={worker:new Worker('./match-worker.js?v=761')};pool.push(lane)}
+    try{lane={worker:new Worker('./match-worker.js?v=762')};pool.push(lane)}
     catch{failed=true;continue}
    }
    const task=lane.task=backlog.shift(),w=lane.worker;
@@ -311,8 +311,8 @@ window.League=(()=>{
     if(s.week<=18||!silent)return;
     if(!job.batch)return; l.pending={worldKey:job.worldKey};A.save()
    }else{
-    if(!A.settleMastery(cur,res))throw Error('이미 정산한 경기');
-    A.recordHeroMatchStats(res);H.battle(s,cur,res,star);
+    Dev762.begin(s);if(!A.settleMastery(cur,res))throw Error('이미 정산한 경기');
+    A.recordHeroMatchStats(res);H.battle(s,cur,res,star);Dev762.end(s,false);
     if(m.bo){
      m.games.push({gameNum:cur.gameNum,win:res.win,mapName:res.map.name,mapIcon:res.map.icon,duration:res.duration,mvpName:star.playerName,mvpHero:star.heroName});
      if(++m[res.win?'scoreA':'scoreB']<2){
@@ -345,7 +345,7 @@ window.League=(()=>{
   box.id='league-busy';box.className='fixed inset-0 bg-slate-950/95 flex justify-center items-center text-sky-200 text-sm';box.style.zIndex='200';
   box.innerHTML='<div style="width:min(82vw,330px)"><b role="status" aria-live="polite">경기 결과 저장 중</b><progress max="14" value="0" style="display:block;width:100%;margin:12px 0;accent-color:#38bdf8"></progress><span style="color:#94a3b8">정산 중에는 다른 조작이 잠깁니다.</span></div>';
   const title=box.querySelector('b'),bar=box.querySelector('progress');
-  document.body.append(box);
+  document.body.append(box);if(job.batch)Flow762.paint(box);
   const lock=e=>{if(!box.contains(e.target)&&!e.ctrlKey&&!e.metaKey&&e.key!=='F5'){e.preventDefault();e.stopImmediatePropagation()}};
   const events=['click','keydown','submit'];
   events.forEach(k=>document.addEventListener(k,lock,true));
@@ -367,7 +367,7 @@ window.League=(()=>{
     if(done){
      if(A.failed76||A.saved76&&!await A.saved76)throw Error('저장 실패');
      close();
-     if(job.batch&&s.phase==='regular')A.fastForwardRegular();
+     if(job.batch&&s.phase==='regular')Flow762.next(s);
      return
     }
     n++;paint();setTimeout(next,0)
@@ -407,8 +407,8 @@ window.League=(()=>{
    box.className='fixed inset-0 bg-slate-950/95 flex items-center justify-center text-sky-200';
    box.style.zIndex=200;
    box.textContent='S'+s.season+' · W'+s.week+' / 18 · 내 경기 계산 중';
-   document.body.append(box);
-   const lock=e=>{if(!e.ctrlKey&&!e.metaKey&&e.key!=='F5'){e.preventDefault();e.stopImmediatePropagation()}};
+   document.body.append(box);Flow762.paint(box);
+   const lock=e=>{if(!box.contains(e.target)&&!e.ctrlKey&&!e.metaKey&&e.key!=='F5'){e.preventDefault();e.stopImmediatePropagation()}};
    const events=['click','keydown','submit'];
    events.forEach(k=>document.addEventListener(k,lock,true));
    const end=()=>{
@@ -604,10 +604,9 @@ window.League=(()=>{
    t.roster=t.roster.filter(p=>{
     Traits.season(p,t.id,y);p.age++;p.cond=94;p.idle=0;
     if(p.retireYear===y){H.retire(s,p,t.id);return false}
-    if(p.age<=23&&p.ovr<p.pot){
-     const gain=Math.round(T.rand(...A.getDiffConfig().aiSeasonGrow)*C.growth(t,p,false,false));
-     for(const k of ['Team','Mech','Macro'])p[k.toLowerCase()]=Math.min(p['max'+k],p[k.toLowerCase()]+gain)
-    }else if(p.age>=28&&Math.random()<.35*Traits.aging(p))p.mech=Math.max(45,p.mech-1);
+    if(p.age>=26&&Math.random()<Math.max(.05,.55-(t.facilities.medical-1)*.06)*Traits.aging(p)){
+     const k=['team','mech','macro'][T.rand(0,2)];if(p[k]>45)p[k]--
+    }
     p.ovr=Math.round((p.team+p.mech+p.macro)/3);
     if(p.joinedYear!==y&&--p.contract<=0){
      const retain=[67,62,49,55,88,72][t.policy]+p.ovr-70+((t.policy===5&&p.age>=28)?14:0)-(t.budget<5000?25:0);

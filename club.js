@@ -156,7 +156,7 @@ window.Club=(()=>{
       if(c.age>=65)remove(t,c,'은퇴');
       else if(c.until<=season){
         if(!c.nextAnnual)remove(t,c,'만료');
-        else{c.annual=c.nextAnnual;delete c.nextAnnual;c.until=season+2}
+        else{c.annual=c.nextAnnual;delete c.nextAnnual;c.until=season+(c.nextYears||2);delete c.nextYears}
       }
     }
   }

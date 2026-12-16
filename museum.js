@@ -109,7 +109,7 @@
   careerTab(p){return book().people[p.id]?`<details class="${box} text-xs leading-relaxed"><summary class="text-sky-300 font-bold cursor-pointer py-2">경력 및 업적 · S${book().people[p.id].start}부터</summary>${detail(book().people[p.id])}</details>`:''},
   bio(id){
    const r=lookup(id);if(!r)return;
-   this.openSubModal(`<div class="p-3 flex items-center justify-between"><b>경력 및 업적</b>${btn('닫기','closeSubModal()')}</div><div class="overflow-y-auto p-3 text-xs leading-relaxed space-y-3">${detail(r)}</div>`);
+   this.openSubModal(`<div class="p-3 flex items-center justify-between"><b>경력 및 업적</b>${btn('닫기','closeSubModal()')}</div><div class="overflow-y-auto p-3 text-xs leading-relaxed space-y-3">${Recruit.rows().some(x=>x.id===id&&!x.own)?Recruit.controls(id):""}${detail(r)}</div>`);
   },
   retireNotice(){
    const a=[...this.state.roster,...this.state.academyRoster].filter(p=>p.age>=35&&p.contract<=1);
