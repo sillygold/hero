@@ -122,11 +122,13 @@ window.League=(()=>{
   ctx.state={...S(),roster:a.roster,facilities:a.facilities||S().facilities,staff:a.staff||[]};
   ctx.getCurrentWeekMatch=()=>({opponent:b,mode:'regular'});
   ctx.startDraft(true);ctx.draft.map=map;ctx.autoCompleteDraft(true);
-  const dr=ctx.draft,side=(t,ids,opp)=>t.roster.map((player,i)=>{
-   if(t.id!==me)Strategy75.plan(S(),player,ids[i],ids,opp);return {player,heroId:ids[i]}
-  });
+  const dr=ctx.draft,side=(t,ids,opp)=>{
+   if(t.id!==me)t.roster.forEach((p,i)=>Strategy75.plan(S(),p,ids[i],ids,opp));
+   return A.preparedSide(t.id===me?S():t,ids,map)
+  };
+  const blue=side(a,dr.bluePicks,dr.redPicks),red=side(b,dr.redPicks,dr.bluePicks);
   return {dr,cfg:{map,matchKey:key,teamName:a.name,opponent:b,showPowers:false,tactic:{key:'balanced'},
-   bluePicks:side(a,dr.bluePicks,dr.redPicks),redPicks:side(b,dr.redPicks,dr.bluePicks)}}
+   expBonus:blue.exp,redExpBonus:red.exp,bluePicks:blue.picks,redPicks:red.picks}}
  }
  // At most two independent fixtures run concurrently. Commit in schedule order.
  const pool=[],backlog=[];
@@ -143,7 +145,7 @@ window.League=(()=>{
    let lane=pool.find(x=>!x.task);
    if(!lane){
     if(pool.length>=Math.min(2,Math.max(1,(navigator.hardwareConcurrency||3)-1)))return;
-    try{lane={worker:new Worker('./match-worker.js?v=762')};pool.push(lane)}
+    try{lane={worker:new Worker('./match-worker.js?v=762f')};pool.push(lane)}
     catch{failed=true;continue}
    }
    const task=lane.task=backlog.shift(),w=lane.worker;
@@ -167,8 +169,8 @@ window.League=(()=>{
   const rng=C.rng(s.clubSeed+key),previous=Math.random,next=()=>{draws++;return rng(0,4294967295)/4294967296};
   Math.random=next;
   try{
-   if(!real)return A.simulateLeagueFixture(a,b,mode);
    const {dr,cfg}=draft(a,b,A.getSeriesMap(mode,game),key);
+   if(!real)return A.simulateLeagueFixture(a,b,mode,dr);
    cfg.mode=mode;
    let res;
    if(!browser())res=BattleEngine.simulateInstantMatch(cfg);
@@ -610,8 +612,12 @@ window.League=(()=>{
     p.ovr=Math.round((p.team+p.mech+p.macro)/3);
     if(p.joinedYear!==y&&--p.contract<=0){
      const retain=[67,62,49,55,88,72][t.policy]+p.ovr-70+((t.policy===5&&p.age>=28)?14:0)-(t.budget<5000?25:0);
-     if(T.rand(1,100)>retain){releaseAI(t,p);return false}
-     p.contract=t.policy===5?1:t.policy===4?3:2;p.salary=T.calcMarketSalary(p.ovr,p.pot,p)
+     const prospect=p.age<=23&&p.pot>=82&&p.pot-p.ovr>=5;
+     const core=p.ovr>=82||p.ovr>=76&&p.most.some(h=>Mastery.value(p,h)>=90);
+     const room=t.budget>9*(C.pay(t)+C.upkeep(t)+T.calcMarketSalary(p.ovr,p.pot,p))+5000;
+     const valueBonus=room?(prospect?(t.policy===1?26:17):core?15:0):0;
+     if(T.rand(1,100)>Math.max(retain,Math.min(95,retain+valueBonus))){releaseAI(t,p);return false}
+     p.contract=t.policy===5?1:t.policy===4||valueBonus&&p.age<29?3:2;p.salary=T.calcMarketSalary(p.ovr,p.pot,p)
     }
     return true
    })

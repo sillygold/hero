@@ -1679,8 +1679,7 @@
     },
 
     // ==================== 구단 수익 계산 · 주간 활동 · 선수 매각 ====================
-    getFacilityCampusTier() {
-      const f = this.state.facilities || {};
+    getFacilityCampusTier(f = this.state.facilities || {}) {
       const lvs=C.campus.map(k=>f[k]||1);
       const minLv = Math.min(...lvs);
       const sumLv = lvs.reduce((a, b) => a + b, 0);
@@ -4501,17 +4500,28 @@
       return {name:'전열 유지',hp:1+1.5*effort};
     },
 
+    // One pre-match calculation. Always derive from the original player.
+    preparedSide(t,ids,map) {
+      const f=t.facilities||{},a=f.analyst||1,l=f.lounge||1;
+      const exp=1+Math.min(4,a-1)*.06+this.getFacilityCampusTier(f).expMult;
+      const picks=ids.map((heroId,i)=>{
+        const p=t.roster[i],h=D.HERO_MAP[heroId];
+        const home=h?.bestMap===map.name&&a>=2?Math.min(2,Math.floor(a/2)):0;
+        const peak=p.cond>=92&&l>=2?Math.min(2,Math.floor(l/3)+1):0;
+        return {heroId,player:home||peak?{...p,ovr:Math.min(99,p.ovr+home+peak)}:p}
+      });
+      return {picks,exp}
+    },
+
     buildBattleConfig() {
       const dr = this.draft;
       const st = this.state;
-      const starters = st.roster.slice(0, 5);
-      const aLv = st.facilities.analyst || 1;
-      const lLv = st.facilities.lounge || 1;
-      const campus = this.getFacilityCampusTier();
+      const blue=this.preparedSide(st,dr.bluePicks,dr.map);
       const baseTac = this.getCoachTactic();
       const fit = this.evaluateTacticFit(baseTac.key, dr.bluePicks);
       dr.locked=true;
       dr.redPicks.forEach((id,i)=>S75.plan(this.state,dr.opponent.roster[i],id,dr.redPicks,dr.bluePicks));
+      const red=this.preparedSide(st.league?dr.opponent:{roster:dr.opponent.roster},dr.redPicks,dr.map);
       const tactic = { ...baseTac, fitBonus: fit.bonus };
       return {
         showPowers:!this.state.hidePowers, teamName: this.getMyTeamName(),
@@ -4520,17 +4530,8 @@
         opponent: dr.opponent,
         redPlan:this.opponentPlan(dr.redPicks),
         tactic,
-        expBonus: 1 + Math.min(4,aLv - 1) * 0.06 + campus.expMult,
-        bluePicks: starters.map((p, i) => {
-          const hero = D.HERO_MAP[dr.bluePicks[i]];
-          const mapBonus = (hero && hero.bestMap === dr.map.name && aLv >= 2) ? Math.min(2, Math.floor(aLv / 2)) : 0;
-          const peakCondBonus = (p.cond >= 92 && lLv >= 2) ? Math.min(2, Math.floor(lLv / 3) + 1) : 0;
-          const effPlayer = (mapBonus || peakCondBonus)
-            ? { ...p, ovr: Math.min(99, p.ovr + mapBonus + peakCondBonus) }
-            : p;
-          return { player: effPlayer, heroId: dr.bluePicks[i] };
-        }),
-        redPicks: dr.opponent.roster.map((p, i) => ({ player: p, heroId: dr.redPicks[i] }))
+        expBonus:blue.exp,redExpBonus:red.exp,
+        bluePicks:blue.picks,redPicks:red.picks
       };
     },
 
@@ -4575,8 +4576,13 @@
     },
 
     // Keep v70's lightweight result for parallel fixtures, with real picks and growth.
-    simulateLeagueFixture(a,b,mode) {
-      const pool=this.getUnlockedHeroes(),teams=[a,b],picks=[[],[]],used=new Set();
+    simulateLeagueFixture(a,b,mode,draft) {
+      const teams=[a,b],picks=[[],[]];
+      if(draft){
+        // The shared draft already planned S branches. No synthetic MVP.
+        for(const [i,ids] of [draft.bluePicks,draft.redPicks].entries())picks[i]=ids.map(id=>D.HERO_MAP[id]);
+      }else{
+      const pool=this.getUnlockedHeroes(),used=new Set();
       const map=this.getSeriesMap(mode,1);
       for(let i=0;i<5;i++) for(const side of (i%2?[1,0]:[0,1])) {
         const p=teams[side].roster[i];
@@ -4585,6 +4591,7 @@
         used.add(h.id);
       }
       teams.forEach((t,j)=>t.roster.forEach((p,i)=>S75.plan(this.state,p,picks[j][i].id,picks[j].map(h=>h.id),picks[1-j].map(h=>h.id))));
+      }
       const ratings=teams.map((t,side)=>t.roster.map((p,i)=>
         p.ovr*(1+Traits.combat(p,picks[side][i].role,M.info(M.value(p,picks[side][i].id)).percent,
           t.roster,mode,this.getWeekKey()+'/'+mode+'/'+a.id+'/'+b.id).bonus/100)*(1+(p.cond-90)*.002)));
@@ -4623,7 +4630,10 @@
         if(plan){goal=plan.goal;heroId=plan.heroId}
         else if(ai || (!st.care && st.autoCare && goal==='basic'&&!p.training.manual)){
           const aim=Dev762.study(st,p,ranked);
-          const focus=ai?TraitsRandom(p.id,week)<diff.focus:true;
+          const coach=ai?C.rolePower(owner.staff.find(c=>c.role===1)):0;
+          const developing=p.age<=23&&p.pot-p.ovr>=6;
+          const chance=Math.min(.8,diff.focus+(ai&&st.league?(developing?.1:.2)+coach*.2:0));
+          const focus=!ai||TraitsRandom(p.id,week)<chance;
           goal=p.cond<(ai?86:89)?'rest':aim&&focus?'main':'basic';
           heroId=goal==='main'?aim.id:null;
           if(ai)p.training={goal,heroId};

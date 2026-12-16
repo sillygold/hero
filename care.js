@@ -51,7 +51,7 @@ window.Care=(()=>{
    if(combat>=96&&v<75&&v>=72)value+=10;
    return value+Dev762.fit(s,p,h)
   };
-  function weekStudy(){return (s.week%4===0||s.week%6===0)&&style!==4&&p.most.some(id=>M.value(p,id)>=(style===2?100:85))}
+  function weekStudy(){return (style===0||s.week%4===0||s.week%6===0)&&style!==4&&p.most.some(id=>M.value(p,id)>=(style===2?100:85))}
   const target=(o.type===4&&ctx.heroes.find(h=>h.id===o.hero&&rank(h)<100))||(weekStudy()&&Dev762.study(s,p,pool))||pool.sort((a,b)=>scoreHero(b)-scoreHero(a))[0];
   const week=Math.floor(s.week/(s.league?2:1)),need=young&&p.ovr<p.pot;
   const basic=stat&&(!hero||!target||style===1&&p.ovr<p.pot||style===3&&need&&(week%4!==0||!starter)||style===0&&p.ovr<p.pot&&(week+(head>=70&&need&&!starter?1:0))%2===1&&o.type!==4);

@@ -235,7 +235,7 @@ window.Club=(()=>{
     const free=()=>Math.max(0,t.budget-floor-9*(pay(t)+upkeep(t)));
     const budget=Math.max(0,t.budget-floor-reserve)*[.35,.5,.65,.8][d];
     const start=t.budget;
-    const priority=t.policy===1?["youth","train","scout"]:t.policy===4?["lab","train","lounge"]:t.policy===5?["medical","lounge","analyst"]:[['youth','train','lounge','lab'],['train','lounge','lab','medical','youth'],['lab','train','medical','lounge','analyst','youth'],['lab','medical','train','analyst','lounge','youth']][d];
+    const priority=t.policy===1?["train","lab","youth","scout"]:t.policy===4?["lab","train","lounge"]:t.policy===5?["medical","lounge","analyst"]:[['youth','train','lounge','lab'],['train','lounge','lab','medical','youth'],['lab','train','medical','lounge','analyst','youth'],['lab','medical','train','analyst','lounge','youth']][d];
     const pool=market(s,t.id,y);
     for(const c of s.book?.pool||[])if(!c.club&&!s.book.farewell.includes(c.origin))pool.push(c);
     const slots=t.policy===2?1:[1,2,3,4][d]+Number(t.policy===0);
@@ -244,9 +244,10 @@ window.Club=(()=>{
       const better=pool.find(a=>a.role===c.role&&rolePower(a)>rolePower(c)+.22);
       if(d>=2&&better&&free()>releasePrice(c)+better.annual*2&&start-t.budget+releasePrice(c)+better.annual/9<=budget)fire(t,c);
     }
-    for(const role of t.policy===1?[5,0,3]:t.policy===0?[0,1,2,4,3]:[[0,4],[0,1,4],[1,0,4,2],[1,2,0,4]][d]){
+    for(const role of t.policy===1?[0,1,5,3]:t.policy===0?[0,1,2,4,3]:[[0,4],[0,1,4],[1,0,4,2],[1,2,0,4]][d]){
       if(t.staff.length>=slots||t.staff.some(c=>c.role===role))continue;
-      const options=pool.filter(c=>c.role===role).sort((a,b)=>d<2?a.annual-b.annual:rolePower(b)-rolePower(a));
+      const economy=d===0||t.policy===2||(d===1&&free()<6000);
+      const options=pool.filter(c=>c.role===role).sort((a,b)=>economy?a.annual-b.annual:rolePower(b)-rolePower(a));
       const c=options.find(a=>a.annual*10/9<=free()&&start-t.budget+a.annual/9<=budget);
       if(c)hire(t,pool,c.id,y);
     }

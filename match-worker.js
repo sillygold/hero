@@ -3,7 +3,7 @@
 self.window=self;
 self.Image=class {};
 self.document={createElement:()=>({})}; // Sprite initialization only, no canvas rendering.
-importScripts('heroes.js?v=762','traits.js?v=762','powers.js?v=762','battle.js?v=762','club.js?v=762');
+importScripts('heroes.js?v=762f','traits.js?v=762f','powers.js?v=762f','battle.js?v=762f','club.js?v=762f');
 self.onmessage=({data:{cfg,key,draws,stats}})=>{
  for(const [id,hp,atk,aspd] of stats)Object.assign(GAME_DATA.HERO_MAP[id],{hp,atk,aspd});
  const rnd=Club.rng(key);

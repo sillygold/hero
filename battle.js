@@ -427,6 +427,7 @@
         redSyn,
         tactic,
         lateScaled: false,
+        redExpBonus: config.redExpBonus || 1,
         expBonus: (config.expBonus || 1) * (tactic.expMult || 1),
         captures: { blue: 0, red: 0 },
         overtime: false, decision: null,
@@ -1079,7 +1080,7 @@
 
       // 경험치 및 레벨업 (최대 Lv.10)
       s.blueExp += dt * 10 * s.expBonus;
-      s.redExp += dt * 10;
+      s.redExp += dt * 10 * s.redExpBonus;
       const calcLv = (exp) => Math.min(10, 1 + Math.floor(exp / 125));
       const newBLv = calcLv(s.blueExp);
       const newRLv = calcLv(s.redExp);

@@ -124,11 +124,52 @@ window.Recruit=(()=>{
    ${x.first?`<p>${esc(x.first.name)} 대신 기용 시 OVR ${delta(x.diff)} · 주전 평균 ${ov.toFixed(1)} → ${(ov+change).toFixed(1)} ${delta(change)} · 주전 A 이상 영웅폭 ${delta(coverage)}<br>${most(x.first)} → ${most(x.p)}</p>`:''}
    ${x.type===3?'현재 최고가 기준 · 낙찰가에 따라 변동':x.type===1&&!x.t.roster.some(q=>q!==x.p&&q.pos===x.p.pos)?'구단 핵심 · 교환 협상 필요':''}</div>`
  }
+ // Only navigate to the existing market. Recheck availability when opened.
+ function route(x){
+  const s=S();
+  if(x.type===1){
+   const sale=s.league&&A.isTransferWindow()&&x.t.roster.some(p=>p!==x.p&&p.pos===x.p.pos)&&League.willing(x.p,x.t,s,.5);
+   return sale?'국내 영입':'교환 협상'
+  }
+  if(x.type===4)return '영입 보고서';
+  if(x.type===2||x.type===3)return A.isTransferWindow()?(x.type===2?'FA 영입':'경매 입찰'):'이적 기간 전용';
+  return ''
+ }
+ function visit(key){
+  const x=rows().find(x=>x.id===decodeURIComponent(key)),label=x&&route(x);
+  if(!label||label==='이적 기간 전용')return A.toast('현재 영입 대상이 아닙니다.');
+  for(const el of document.querySelectorAll('dialog.panel762[open]'))el.close();
+  A.closeSubModal();
+  if(label==='교환 협상'){
+   Object.assign(A.trade,{aiTeamId:x.club,aiPlayerId:x.id,myPlayerId:null,cash:0});
+   A.openTransfer('trade')
+  }else if(x.type===1){
+   A.market76(x.t.tier,D.POSITIONS.indexOf(x.p.pos)+1,0,0,x.id)
+  }else if(x.type===4)A.openSearch();
+  else A.openTransfer(x.type===2?'fa':'auction');
+  const target=Array.from(document.querySelectorAll('#modal-box [data-fav]')).find(el=>el.dataset.fav===key);
+  if(target){
+   const box=target.closest('.hint762')?.parentElement||target.parentElement;
+   box.classList.add('target762');
+   requestAnimationFrame(()=>box.scrollIntoView({block:'center',behavior:'instant'}))
+  }
+ }
+ function destination(x){
+  const name=route(x);
+  return !name?'':`<button class="go762" data-visit="${safe(x.id)}" ${name==='이적 기간 전용'?'disabled':''}>${name} →</button>`
+ }
+ function best(x){
+  const ids=S().unlockedHeroes.filter(id=>Number.isFinite(x.p.mastery?.[id]));
+  const id=ids.sort((a,b)=>x.p.mastery[b]-x.p.mastery[a])[0];
+  return id?{name:hero(id),v:x.p.mastery[id]}:null
+ }
  function compare(keys){
   const all=rows(),xs=[keys].flat().slice(0,3).map(k=>all.find(x=>x.id===decodeURIComponent(k))).filter(Boolean);
   if(!xs.length)return;
   const d=open('선수 비교',`<label>비교 기준 <select aria-label="비교 기준">${all.filter(x=>!xs.includes(x)).sort((a,b)=>Number(b.p.pos===xs[0].p.pos)-Number(a.p.pos===xs[0].p.pos)).map(x=>`<option value="${safe(x.id)}">${esc(x.team)} · ${x.p.pos} · ${esc(x.p.name)} (${x.ovr}) #${esc(x.id.slice(-4))}</option>`).join('')}</select></label>
-   <p>${xs.length>1?"좌우로 밀어 다른 후보 확인 · ":""}후보 − 기준 · 금액은 만 원 · 초록은 유리한 차이입니다. 일정과 전술에 따라 실제 성적은 달라집니다.</p><section></section>`);
+   <p>${xs.length>1?"좌우로 밀어 다른 후보 확인 · ":""}후보 − 기준 · 만 원 단위 · 초록은 유리한 차이</p><section></section>`);
+  d.classList.add('review762');
+  d.addEventListener('click',e=>{const k=e.target.closest('[data-visit]')?.dataset.visit;if(k)visit(k)});
   const sel=d.querySelector('select');if(xs[0].first&&!xs.some(x=>x.p===xs[0].first))sel.value=safe(xs[0].first.id);
   function draw(){
    const ref=all.find(x=>x.id===decodeURIComponent(sel.value)),cols=[ref,...xs];if(!ref)return;
@@ -142,19 +183,26 @@ window.Recruit=(()=>{
    const line=(label,get,dir=1)=>{const base=get(ref);return '<tr><th>'+label+'</th>'+cols.map((x,i)=>{
     const v=get(x);return '<td>'+(v??'기록 없음')+(i&&Number.isFinite(v)&&Number.isFinite(base)?' '+delta(v-base,dir):'')+'</td>'
    }).join('')+'</tr>'};
-   const table=body=>`<div class="scroll762"><table style="min-width:${78+cols.length*112}px"><thead>${line('선수',x=>esc(x.p.name)+'<br>'+x.p.pos)}</thead><tbody>${body}</tbody></table></div>`;
+   const table=body=>`<div class="scroll762"><table style="min-width:${78+cols.length*112}px"><thead>${line('선수',x=>esc(x.p.name)+'<br><small>'+x.p.pos+' · '+source[x.type]+'</small>')}</thead><tbody>${body}</tbody></table></div>`;
    cols.forEach(x=>x.stats=career(x.p));
-   d.querySelector('section').innerHTML=table([['OVR','ovr'],['개인 기량','mech'],['운영','macro'],['팀워크','team'],['컨디션','cond'],['나이','age',-1]].map(([l,k,v])=>line(l,x=>x.p[k],v)).join('')+
+   d.querySelector('section').innerHTML=table(
+    line('이동',x=>x===ref?'비교 기준':destination(x)||'—')+
+    line('OVR',x=>x.ovr)+line('잠재력',x=>span(x))+
+    line('특성',x=>esc(x.p.traits?.join(' · ')||'—'))+
+    line('최고 숙련',x=>{const h=best(x),b=best(ref);return h?esc(h.name)+' '+(+h.v.toFixed(1))+(x!==ref&&b?' '+delta(h.v-b.v):''):null})+
+    line('S 이상',x=>S().unlockedHeroes.filter(id=>x.p.mastery?.[id]>=90).length)+
+    line('1군 연봉',x=>x.wages,-1)+line('이적료',x=>x.own?'보유':x.fee,-1)+
+    [['개인 기량','mech'],['운영','macro'],['팀워크','team'],['컨디션','cond'],['나이','age',-1]].map(([l,k,v])=>line(l,x=>x.p[k],v)).join('')+
     line('성장 단계',x=>x.age<=19?'초기':x.age<=23?'성장':x.age<=26?'성숙':'베테랑')+
-    line('잠재력',x=>span(x))+line('성장 여력',x=>span(x,true))+
-    line('특성',x=>esc(x.p.traits?.join(' · ')||'—'))+line('주력',x=>most(x.p))+
+    line('성장 여력',x=>span(x,true))+
+    line('주력',x=>most(x.p))+
     [[75,90,'A'],[90,100,'S'],[100,101,'SS']].map(([a,b,l])=>line(l+' 보유',x=>values(x.p).filter(v=>v>=a&&v<b).length)).join('')+
-    line('잔여 계약',x=>x.contract,0)+line('현재 연봉',x=>[2,3,4].includes(x.type)?'미계약':(x.type===7?academy(x.p.salary):x.p.salary)*9,-1)+line('1군 요구',x=>x.wages,-1)+line('이적료',x=>x.own?'보유':x.fee,-1)+
+    line('잔여 계약',x=>x.contract,0)+line('현재 연봉',x=>[2,3,4].includes(x.type)?'미계약':(x.type===7?academy(x.p.salary):x.p.salary)*9,-1)+
     [['실전 수','g'],['승률 %','win'],['KDA','kda'],['MVP','m'],['우승','c']].map(([l,k])=>line(l,x=>x.stats[k])).join(''))+
     `<details><summary>전체 영웅 숙련도 및 강화 · 46종</summary>${table(D.HEROES.map(h=>line(h.name,x=>S().unlockedHeroes.includes(h.id)?x.p.mastery?.[h.id]:'잠김')+line('강화',x=>{
      const v=x.p.mastery?.[h.id];return v==null||!S().unlockedHeroes.includes(h.id)?'미해금':v<75?'기본':v<90?'A':'A · S'+(Powers.selected(x.p,h.id)===1?'①':'②')+(v===100?' · SS':'')
     })).join(''))}</details>
-    <p>실전 기록은 간이 경기 제외 · 우승은 해당 선수의 등록 기록 기준 · 조사 오차 기준 ${C.error(S())} · ${C.scout(S())?'스카우터 평가':'무료 기본 평가'}</p>`+
+    <p>1군 연봉은 기준 선수와 후보의 1군 환산액입니다. 최고 숙련은 해금 영웅 중 각 선수의 최고치입니다. 화면 이동만으로 계약되지 않습니다. 실제 성적은 전술에 따라 달라집니다.</p><p>실전 기록은 간이 경기 제외 · 우승은 해당 선수의 등록 기록 기준 · 조사 오차 기준 ${C.error(S())} · ${C.scout(S())?'스카우터 평가':'무료 기본 평가'}</p>`+
     xs.filter(x=>!x.own).map(x=>'<p><b>'+esc(x.reason)+'</b> '+(C.scout(S())>=15?'특성 순점 '+x.traits+' · 주전 대비 추가 A 이상 '+x.extra.length+'종 · 비용 효율 '+x.value.toFixed(1):'')+'</p>'+projection(x)+(x.type===4?projection(x,true):'')).join('')
   }
   sel.onchange=draw;draw()

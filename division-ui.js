@@ -94,9 +94,10 @@ function club76(k){
  box(t.roster.map(p=>'<p>'+p.pos+' '+link(p.id)+' · '+p.age+'세 · OVR '+p.ovr+(t===s?'':Recruit.controls(p.id))+'</p>').join(''))+
  box(t.staff.map(c=>C.roles[c.role]+' '+esc(c.name)+' '+c.ovr).join('<br>')+'<p>'+C.keys.map(key=>C.names[key]+' '+t.facilities[key]).join(' · ')+'</p>')+btn('역대 선수 · 코치','past76(\''+k+'\')'),'club76')
 }
-function market76(d=0,pos=0,sort=0,page=0){
+function market76(d=0,pos=0,sort=0,page=0,target=null){
  const s=S(),select=(a,x,key)=>'<select aria-label="'+a[0]+'" class="p-2 bg-slate-800 rounded-lg" onchange="App.market76('+[d,pos,sort].map((v,i)=>i===key?'+this.value':v).join(',')+')">'+a.map((v,i)=>'<option value="'+i+'" '+(x===i?'selected':'')+'>'+v+'</option>').join('')+'</select>';
  const candidates=s.aiTeams.filter(t=>!d||t.tier===d).flatMap(t=>t.roster.filter(p=>!pos||p.pos===D.POSITIONS[pos-1]).map(p=>({t,p}))).sort(({p:a},{p:b})=>sort?a.age-b.age:b.ovr-a.ovr);
+ if(target)page=Math.max(0,Math.floor(candidates.findIndex(x=>x.p.id===target)/10));
  const nav=j=>'market76('+[d,pos,sort,j].join(',')+')';
  A.office('국내 이적 시장',row([select(['전체 리그','1부','2부','3부'],d,0),select(['포지션',...D.POSITIONS],pos,1),select(['OVR순','나이순'],sort,2)])+
  '<p>이적 기간에 동일 포지션 대체 선수가 있는 구단에서 영입할 수 있습니다. 기존 교환·FA·경매는 이적 센터에서 진행합니다.</p>'+

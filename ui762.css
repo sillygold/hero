@@ -45,3 +45,35 @@ body:has(dialog[open]){overflow:hidden}
  #modal-box:has(.actions762)>div:first-child:not(:has(.actions762)){flex-wrap:nowrap}
  .panel762:has(footer) footer{position:static}
 }
+.review762 .scroll762:first-child{max-height:64dvh}
+.review762 .go762{background:#075985;border-color:#0284c7;color:#fff;padding:6px;font-size:13px;width:100%;min-height:42px}
+.review762 article>label{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.review762 article>label select{flex:1;min-width:0}
+.review762 thead small{color:#b9d5f4;font-weight:500}
+.review762 tbody tr:nth-child(2) td{font-size:16px;font-weight:800;color:white}
+.review762 tbody tr:nth-child(-n+8) td{background:#14213a}
+.review762 td small{display:inline-block;white-space:nowrap}
+.review762 tbody tr:nth-child(8)>*{border-bottom:2px solid #3c5373}
+#modal-box .target762{outline:2px solid #38bdf8;outline-offset:-2px}
+@media(max-width:500px){
+ .review762 th{width:70px}
+ .review762 article>p{font-size:12px}
+ .review762 td{font-size:13px}
+}
+.review762 td{word-break:keep-all}
+/* Keep the reference and row labels visible when swiping across candidates. */
+.review762 table:has(thead td:nth-of-type(3)) td:first-of-type {
+ position:sticky;left:78px;box-shadow:inset -1px 0 #395071
+}
+.review762 table:has(thead td:nth-of-type(3)) thead td:first-of-type{z-index:2}
+@media(max-width:500px){
+ .review762 table:has(thead td:nth-of-type(3)) td:first-of-type{left:70px}
+ .review762:has(thead td:nth-of-type(3)) article>p{word-break:keep-all}
+}
+@media(max-width:500px){
+ /* Width of each candidate = half the space left after the 70px label. */
+ .review762 .scroll762:has(thead td:nth-of-type(3)){scroll-snap-type:x mandatory}
+ .review762 table:has(thead td:nth-of-type(3)){width:calc(150% - 35px)}
+ .review762 table:has(thead td:nth-of-type(4)){width:calc(200% - 70px)}
+ .review762 thead td:nth-of-type(n+2){scroll-snap-align:none end}
+}

@@ -37,11 +37,13 @@ window.Dev762=(()=>{
   const a=pool.filter(h=>v(h)<100);
   const score=h=>v(h)+fit(s,p,h)*2+(v(h)>=75&&v(h)<90?12:0);
   const best=hs=>hs.sort((a,b)=>score(b)-score(a))[0];
-  if(main&&(s.week%4===0||s.week%6===0)){
+  // Keep two of nine dates for breadth, use the others to finish A/S/SS.
+  if(main&&(s.league?s.week%8===0:s.week%4===0)){
    const alt=best(a.filter(h=>added.has(h.id)&&v(h)<75))||best(a.filter(h=>v(h)<75));
    if(alt)return alt
   }
-  return best(a)
+  const near=a.filter(h=>v(h)>=87&&v(h)<90||v(h)>=96);
+  return best(near.length?near:a)
  }
  const members=s=>s.roster.concat(s.academyRoster);
  function begin(s){
